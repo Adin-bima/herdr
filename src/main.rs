@@ -1,4 +1,4 @@
-use std::io;
+use std::io::{self, IsTerminal};
 
 pub(crate) const HERDR_ENV_VAR: &str = "HERDR_ENV";
 pub(crate) const HERDR_ENV_VALUE: &str = "1";
@@ -400,6 +400,8 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # resume_agents_on_restore = true
 # Milliseconds between automatic agent restores; 0 starts them without spacing.
 # startup_per_agent_delay_ms = 100
+# Open the session picker when plain `herdr` starts on a terminal.
+# launch_picker = true
 
 [remote]
 # Whether herdr manages the ssh config used for `herdr --remote`.
@@ -532,6 +534,7 @@ fn main() -> io::Result<()> {
             std::process::exit(2);
         }
     };
+    let (args, no_picker) = client::session_picker::launch::take_no_picker_flag(args);
     let (args, remote_launch) = match remote::extract_remote_args(&args) {
         Ok(parsed) => parsed,
         Err(err) => {
@@ -707,6 +710,7 @@ fn main() -> io::Result<()> {
         println!("  --remote <target>   Attach through SSH to a remote Herdr server");
         println!("  --remote-keybindings <local|server>");
         println!("                      Keybindings for --remote app attach (default: local)");
+        println!("  --no-picker         Skip the session picker and attach to the default session");
         println!("  --handoff           Opt into live handoff for update or remote attach");
         println!("  --default-config    Print default configuration and exit");
         println!("  --skill             Print the agent skill file and exit");
@@ -796,6 +800,26 @@ fn main() -> io::Result<()> {
 
     let loaded_config = config::Config::load();
     exit_if_nested_disabled(&loaded_config.config);
+
+    let picker_inputs = client::session_picker::launch::LaunchPickerInputs {
+        no_picker,
+        config_enabled: loaded_config.config.session.launch_picker,
+        explicit_session: session::explicit_session_requested(),
+        socket_override: std::env::var_os(api::SOCKET_PATH_ENV_VAR).is_some(),
+        stdin_tty: io::stdin().is_terminal(),
+        stdout_tty: io::stdout().is_terminal(),
+        has_command: args.len() > 1,
+    };
+    if client::session_picker::launch::should_open_launch_picker(&picker_inputs) {
+        match client::session_picker::launch::run_and_select(&loaded_config.config, true) {
+            Ok(true) => {}
+            Ok(false) => return Ok(()),
+            Err(err) => {
+                eprintln!("herdr: {err}");
+                std::process::exit(1);
+            }
+        }
+    }
 
     let saved_federation =
         client::endpoint::EndpointCatalog::load().is_ok_and(|catalog| catalog.has_enabled_ssh());

@@ -1,3 +1,4 @@
+pub(crate) mod launch;
 pub(crate) mod model;
 pub(crate) mod view;
 
@@ -11,13 +12,11 @@ use crate::session;
 
 use model::{PickerEffect, PickerMessage, PickerOptions, PickerSession, PickerState};
 
-#[allow(dead_code)]
 pub(crate) struct PickerContext {
     pub options: PickerOptions,
     pub palette: Palette,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum PickerOutcome {
     Attach(String),
@@ -133,7 +132,6 @@ fn draw(
     Ok(hits)
 }
 
-#[allow(dead_code)]
 pub(crate) fn run_session_picker(context: PickerContext) -> std::io::Result<PickerOutcome> {
     let PickerContext { options, palette } = context;
     let mut ops = LocalSessionOps;
