@@ -57,6 +57,8 @@ pub struct WorkspaceSnapshot {
     pub identity_cwd: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_space: Option<crate::workspace::WorktreeSpaceMembership>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_workspace_id: Option<String>,
     #[serde(default)]
     pub public_pane_numbers: HashMap<u32, usize>,
     #[serde(default)]
@@ -169,6 +171,7 @@ impl From<LegacyWorkspaceSnapshot> for WorkspaceSnapshot {
             custom_name: snap.custom_name,
             identity_cwd,
             worktree_space: None,
+            parent_workspace_id: None,
             public_pane_numbers: HashMap::new(),
             next_public_pane_number: 0,
             public_tab_numbers: Vec::new(),
@@ -307,6 +310,7 @@ fn capture_workspace(
         custom_name: ws.custom_name.clone(),
         identity_cwd,
         worktree_space: ws.worktree_space.clone(),
+        parent_workspace_id: ws.parent_workspace_id.clone(),
         public_pane_numbers: ws
             .public_pane_numbers
             .iter()
@@ -728,6 +732,7 @@ mod tests {
                 custom_name: Some("pi-mono".to_string()),
                 identity_cwd: PathBuf::from("/home/can/Projects/herdr"),
                 worktree_space: None,
+                parent_workspace_id: None,
                 public_pane_numbers: HashMap::from([(0, 1), (1, 2)]),
                 next_public_pane_number: 3,
                 public_tab_numbers: vec![1],
@@ -934,6 +939,28 @@ mod tests {
         assert_eq!(snapshot.sidebar_width, None);
         assert_eq!(snapshot.sidebar_section_split, None);
         assert!(snapshot.collapsed_space_keys.is_empty());
+    }
+
+    #[test]
+    fn capture_contract_tracks_parent_workspace_id() {
+        let mut state = state_with_workspaces(&["main"]);
+        state.workspaces[0].parent_workspace_id = Some("w9".into());
+        let snapshot = capture_from_state(&state);
+        assert_eq!(
+            snapshot.workspaces[0].parent_workspace_id.as_deref(),
+            Some("w9")
+        );
+    }
+
+    #[test]
+    fn workspace_snapshot_without_parent_field_decodes_to_none() {
+        let snap: WorkspaceSnapshot =
+            serde_json::from_str(r#"{"identity_cwd":"/tmp","tabs":[]}"#).unwrap();
+        assert_eq!(snap.parent_workspace_id, None);
+        // Serializing with no parent omits the key, so older builds read the file unchanged.
+        assert!(!serde_json::to_string(&snap)
+            .unwrap()
+            .contains("parent_workspace_id"));
     }
 
     #[test]
@@ -1429,6 +1456,7 @@ mod tests {
                 custom_name: Some("fallback test".to_string()),
                 identity_cwd: PathBuf::from("/tmp"),
                 worktree_space: None,
+                parent_workspace_id: None,
                 public_pane_numbers: HashMap::new(),
                 next_public_pane_number: 0,
                 public_tab_numbers: Vec::new(),

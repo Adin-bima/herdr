@@ -151,7 +151,16 @@ pub(crate) fn public_tab_id_for_number(workspace_id: &str, tab_number: usize) ->
 pub(crate) fn reserve_workspace_ids(workspaces: &[Workspace]) {
     let Some(next) = workspaces
         .iter()
-        .filter_map(|workspace| public_workspace_number(&workspace.id))
+        .flat_map(|workspace| {
+            [
+                public_workspace_number(&workspace.id),
+                workspace
+                    .parent_workspace_id
+                    .as_deref()
+                    .and_then(public_workspace_number),
+            ]
+        })
+        .flatten()
         .max()
         .and_then(|max| u64::try_from(max.checked_add(1)?).ok())
     else {
@@ -194,6 +203,8 @@ pub struct Workspace {
     pub(crate) cached_git_space: Option<GitSpaceMetadata>,
     /// Explicit Herdr-managed worktree grouping provenance.
     pub worktree_space: Option<WorktreeSpaceMembership>,
+    /// Stable public id of the workspace that spawned this one, if any.
+    pub parent_workspace_id: Option<String>,
     pub(crate) metadata_tokens: crate::metadata_tokens::MetadataTokens,
     pub(crate) metadata_token_sequences: HashMap<String, u64>,
     /// Public pane numbers within this workspace. Closed pane numbers are not reused.
@@ -260,6 +271,7 @@ impl Workspace {
             cached_git_ahead_behind: None,
             cached_git_space,
             worktree_space: None,
+            parent_workspace_id: None,
             metadata_tokens: crate::metadata_tokens::MetadataTokens::default(),
             metadata_token_sequences: HashMap::new(),
             public_pane_numbers,
@@ -412,6 +424,7 @@ impl Workspace {
                 cached_git_ahead_behind: None,
                 cached_git_space,
                 worktree_space: None,
+                parent_workspace_id: None,
                 metadata_tokens: crate::metadata_tokens::MetadataTokens::default(),
                 metadata_token_sequences: HashMap::new(),
                 public_pane_numbers,
@@ -1201,6 +1214,7 @@ impl Workspace {
             cached_git_ahead_behind: None,
             cached_git_space: None,
             worktree_space: None,
+            parent_workspace_id: None,
             metadata_tokens: crate::metadata_tokens::MetadataTokens::default(),
             metadata_token_sequences: HashMap::new(),
             public_pane_numbers,
@@ -1426,6 +1440,16 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reserving_ids_skips_referenced_parent_ids() {
+        let mut child = Workspace::test_new("child");
+        child.id = "w2".into();
+        child.parent_workspace_id = Some("wZ".into());
+        reserve_workspace_ids(&[child]);
+        let generated = generate_workspace_id();
+        assert!(public_workspace_number(&generated) > public_workspace_number("wZ"));
+    }
+
     use super::*;
 
     #[test]
