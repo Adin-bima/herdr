@@ -2,6 +2,9 @@
 
 pub const BASE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Set in fork builds so self-update and update checks cannot replace the fork.
+pub const FORK_DISTRIBUTION: Option<&str> = Some("Adin-bima/herdr");
+
 pub fn channel() -> &'static str {
     non_empty(option_env!("HERDR_BUILD_CHANNEL")).unwrap_or("stable")
 }

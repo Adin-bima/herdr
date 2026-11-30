@@ -26,6 +26,7 @@ const STABLE_UPDATE_MANIFEST_URL: &str = "https://herdr.dev/latest.json";
 const PREVIEW_UPDATE_MANIFEST_URL: &str = "https://herdr.dev/preview.json";
 const HOMEBREW_FORMULA_API_URL: &str = "https://formulae.brew.sh/api/formula/herdr.json";
 const HERDR_UPDATE_COMMAND: &str = "herdr update";
+const FORK_UPDATE_COMMAND: &str = "rebuild the herdr fork";
 const HOMEBREW_UPDATE_COMMAND: &str = "brew update && brew upgrade herdr";
 const MISE_UPDATE_COMMAND: &str = "mise upgrade herdr";
 const NIX_UPDATE_COMMAND: &str = "update through Nix";
@@ -1929,7 +1930,9 @@ fn print_running_session_update_outcomes(
 // ---------------------------------------------------------------------------
 
 pub(crate) fn update_install_command() -> &'static str {
-    if is_homebrew_managed_install() {
+    if crate::build_info::FORK_DISTRIBUTION.is_some() {
+        FORK_UPDATE_COMMAND
+    } else if is_homebrew_managed_install() {
         HOMEBREW_UPDATE_COMMAND
     } else if is_mise_managed_install() {
         MISE_UPDATE_COMMAND
@@ -1942,6 +1945,9 @@ pub(crate) fn update_install_command() -> &'static str {
 
 pub(crate) fn update_install_instruction(install_command: &str) -> String {
     match install_command {
+        FORK_UPDATE_COMMAND => {
+            "detach, rebuild the herdr fork, then run Herdr again to reconnect".to_string()
+        }
         HERDR_UPDATE_COMMAND => {
             "detach, run `herdr update`, then run Herdr again to reconnect".to_string()
         }
@@ -2179,8 +2185,19 @@ fn preserve_preview_channel_for_install(
     Ok(())
 }
 
+fn fork_update_block(fork: Option<&str>) -> Option<String> {
+    fork.map(|fork| {
+        format!(
+            "self-update is disabled for the {fork} fork build; rebuild it with `just build` and install target/release/herdr to ~/.local/bin/herdr"
+        )
+    })
+}
+
 /// Manual self-update command (`herdr update`).
 pub fn self_update(options: SelfUpdateOptions) -> Result<Version, String> {
+    if let Some(block) = fork_update_block(crate::build_info::FORK_DISTRIBUTION) {
+        return Err(block);
+    }
     let channel = UpdateChannel::configured();
 
     if is_homebrew_managed_install() {
@@ -2425,6 +2442,9 @@ fn print_outdated_integration_notice_with_updated_binary(updated_exe: &Path) {
 /// Background update check: only surface availability and release notes.
 /// Runs in a background thread at startup.
 pub fn auto_update(events: tokio::sync::mpsc::Sender<crate::events::AppEvent>) {
+    if crate::build_info::FORK_DISTRIBUTION.is_some() {
+        return;
+    }
     crate::logging::update_check_started();
     if let Ok(version) = env::var(FAKE_UPDATE_VERSION_ENV) {
         let version = version.trim();
@@ -3241,6 +3261,26 @@ mod tests {
         );
 
         assert_eq!(body, "### Fixed\n- Brew notes");
+    }
+
+    #[test]
+    fn fork_build_blocks_self_update_with_rebuild_instruction() {
+        let msg = fork_update_block(Some("Adin-bima/herdr")).unwrap();
+        assert!(msg.contains("Adin-bima/herdr") && msg.contains("~/.local/bin/herdr"));
+    }
+
+    #[test]
+    fn upstream_build_has_no_fork_block() {
+        assert_eq!(fork_update_block(None), None);
+    }
+
+    #[test]
+    fn fork_build_reports_fork_update_command() {
+        assert_eq!(update_install_command(), FORK_UPDATE_COMMAND);
+        assert_eq!(
+            update_install_instruction(FORK_UPDATE_COMMAND),
+            "detach, rebuild the herdr fork, then run Herdr again to reconnect"
+        );
     }
 
     #[test]
