@@ -53,6 +53,8 @@ pub(crate) enum KeybindAction {
     ClosePane,
     EditScrollback,
     ClearPane,
+    ToggleSpaceTree,
+    SearchSpaces,
     CopyMode,
     Zoom,
     EnterResizeMode,
@@ -122,6 +124,8 @@ pub(crate) fn resolve_non_indexed_action(
         (&keybinds.rename_pane, KeybindAction::RenamePane),
         (&keybinds.edit_scrollback, KeybindAction::EditScrollback),
         (&keybinds.clear_pane, KeybindAction::ClearPane),
+        (&keybinds.toggle_space_tree, KeybindAction::ToggleSpaceTree),
+        (&keybinds.search_spaces, KeybindAction::SearchSpaces),
         (&keybinds.copy_mode, KeybindAction::CopyMode),
         (&keybinds.focus_pane_left, KeybindAction::FocusPaneLeft),
         (&keybinds.focus_pane_down, KeybindAction::FocusPaneDown),
@@ -259,6 +263,33 @@ mod tests {
     use crossterm::event::{KeyCode, KeyModifiers};
 
     use super::*;
+
+    #[test]
+    fn toggle_space_tree_and_search_spaces_are_unbound_by_default() {
+        let keybinds = crate::config::Config::default().keybinds();
+        assert!(keybinds.toggle_space_tree.bindings.is_empty());
+        assert!(keybinds.search_spaces.bindings.is_empty());
+        let config: crate::config::Config = toml::from_str(
+            "[keys]\ntoggle_space_tree = \"prefix+shift+t\"\nsearch_spaces = \"prefix+shift+s\"",
+        )
+        .unwrap();
+        assert!(config.collect_diagnostics().is_empty());
+        let keybinds = config.keybinds();
+        assert!(matches!(
+            resolve_prefix_binding(
+                &keybinds,
+                &TerminalKey::new(KeyCode::Char('t'), KeyModifiers::SHIFT)
+            ),
+            Some(KeybindMatch::Action(KeybindAction::ToggleSpaceTree))
+        ));
+        assert!(matches!(
+            resolve_prefix_binding(
+                &keybinds,
+                &TerminalKey::new(KeyCode::Char('s'), KeyModifiers::SHIFT)
+            ),
+            Some(KeybindMatch::Action(KeybindAction::SearchSpaces))
+        ));
+    }
 
     #[test]
     fn clear_pane_is_unbound_by_default_and_configurable() {

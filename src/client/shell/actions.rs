@@ -19,6 +19,10 @@ impl ClientShellState {
                 outcome.resize = true;
                 self.persist_chrome_preferences(outcome);
             }
+            crate::input::KeybindMatch::Action(crate::input::KeybindAction::ToggleSpaceTree) => {
+                self.toggle_space_list_mode(outcome);
+            }
+            crate::input::KeybindMatch::Action(crate::input::KeybindAction::SearchSpaces) => {}
             crate::input::KeybindMatch::Action(action) => {
                 if self.workspace_preview_action_blocked()
                     && matches!(

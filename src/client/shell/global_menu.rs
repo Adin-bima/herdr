@@ -47,6 +47,10 @@ pub(super) fn global_menu_items(
         ));
     }
     items.push((
+        "space tree",
+        ClientGlobalMenuAction::Binding(crate::input::KeybindAction::ToggleSpaceTree),
+    ));
+    items.push((
         "detach",
         ClientGlobalMenuAction::Binding(crate::input::KeybindAction::Detach),
     ));

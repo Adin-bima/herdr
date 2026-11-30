@@ -263,6 +263,13 @@ pub(super) fn render_expanded(
             .fg(palette.overlay0)
             .add_modifier(Modifier::BOLD),
     );
+    super::sidebar::render_space_mode_toggle(
+        buffer,
+        workspace_area,
+        state.space_list_mode,
+        config,
+        hits,
+    );
 
     let empty_collapsed_groups = HashSet::new();
 

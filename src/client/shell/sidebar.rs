@@ -196,6 +196,49 @@ pub(crate) fn render_collapsed_sidebar(
     );
 }
 
+/// Right-aligned `▾ list` / `▾ tree` indicator on the space list header row.
+pub(in crate::client::shell) fn render_space_mode_toggle(
+    buffer: &mut Buffer,
+    workspace_area: Rect,
+    mode: super::space_list::SpaceListMode,
+    config: &ClientShellConfig,
+    hits: &mut ShellHitMap,
+) {
+    let label = mode.label();
+    let width = (2 + display_width(label)).min(workspace_area.width.saturating_sub(1));
+    let rect = Rect::new(
+        workspace_area.right().saturating_sub(1 + width),
+        workspace_area.y,
+        width,
+        1,
+    );
+    if rect.is_empty() {
+        hits.space_mode_toggle = Rect::default();
+        return;
+    }
+    put_text(
+        buffer,
+        rect.x,
+        rect.y,
+        2,
+        "▾ ",
+        Style::default().fg(config.palette.accent),
+    );
+    put_text(
+        buffer,
+        rect.x.saturating_add(2),
+        rect.y,
+        rect.width.saturating_sub(2),
+        label,
+        Style::default().fg(config.palette.overlay0),
+    );
+    hits.space_mode_toggle = if config.mouse_capture {
+        rect
+    } else {
+        Rect::default()
+    };
+}
+
 pub(crate) fn render_sidebar(
     buffer: &mut Buffer,
     area: Rect,
@@ -225,6 +268,7 @@ pub(crate) fn render_sidebar(
             .fg(palette.overlay0)
             .add_modifier(Modifier::BOLD),
     );
+    render_space_mode_toggle(buffer, workspace_area, state.space_list_mode, config, hits);
 
     let entries = workspace_entries(snapshot, state.collapsed_groups);
     let body = Rect::new(

@@ -407,6 +407,7 @@ fn global_menu_opens_from_sidebar_and_routes_client_actions() {
     assert!(text.contains("settings"));
     assert!(text.contains("keybinds"));
     assert!(text.contains("reload config"));
+    assert!(text.contains("space tree"));
     assert!(text.contains("detach"));
 
     let keybinds = state.hits.global_menu_rows[1].0;
@@ -420,7 +421,7 @@ fn global_menu_opens_from_sidebar_and_routes_client_actions() {
     assert!(matches!(state.overlay, Some(ClientShellOverlay::Help(_))));
 
     state.overlay = Some(ClientShellOverlay::GlobalMenu(ClientGlobalMenuOverlay {
-        highlighted: 3,
+        highlighted: 4,
     }));
     let detach = state.handle_input_bytes(b"\r");
     assert!(detach.detach);
@@ -526,4 +527,111 @@ fn close_confirmation_error_becomes_client_owned_overlay_and_stable_workspace_cl
         crate::api::schema::Method::WorkspaceClose(params)
             if params.workspace_id == "ws_1" && !params.close_group
     ));
+}
+
+fn frame_text(frame: &crate::client::frame_output::ComposedFrame) -> String {
+    frame
+        .cells
+        .chunks(frame.width as usize)
+        .map(|row| {
+            row.iter()
+                .map(|cell| cell.symbol.as_str())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn header_mode_indicator_click_toggles_and_persists_mode() {
+    let path = std::env::temp_dir().join(format!(
+        "herdr-shell-space-mode-{}-{}.json",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos()
+    ));
+    let config =
+        ClientShellConfig::from_config(&Config::default()).with_preferences_path(path.clone());
+    let mut state = ClientShellState::new(config);
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    let frame = state.compose(106, 30).expect("list frame");
+    let header = state.hits.space_mode_toggle;
+    assert_ne!(header, Rect::default());
+    let header_row = frame_text(&frame)
+        .lines()
+        .nth(usize::from(header.y))
+        .expect("header row")
+        .to_string();
+    assert!(header_row.contains(" spaces"), "{header_row}");
+    assert!(header_row.contains("▾ list"), "{header_row}");
+
+    state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: header.x,
+        row: header.y,
+        modifiers: KeyModifiers::empty(),
+    })]);
+    assert_eq!(
+        state.space_list_mode,
+        super::space_list::SpaceListMode::Tree
+    );
+    assert!(state.reveal_focused_workspace);
+    let frame = state.compose(106, 30).expect("tree frame");
+    assert!(frame_text(&frame).contains("▾ tree"));
+    let stored = std::fs::read_to_string(&path).expect("preferences file");
+    let stored: serde_json::Value = serde_json::from_str(&stored).expect("preferences json");
+    assert_eq!(stored["space_list_mode"], "tree");
+    let restored = ClientShellState::new(
+        ClientShellConfig::from_config(&Config::default()).with_preferences_path(path.clone()),
+    );
+    assert_eq!(
+        restored.space_list_mode,
+        super::space_list::SpaceListMode::Tree
+    );
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn toggle_space_tree_action_flips_mode() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    state.reveal_focused_workspace = false;
+    let mut outcome = ClientShellInput::default();
+    state.record_binding(
+        crate::input::KeybindMatch::Action(crate::input::KeybindAction::ToggleSpaceTree),
+        &mut outcome,
+    );
+    assert_eq!(
+        state.space_list_mode,
+        super::space_list::SpaceListMode::Tree
+    );
+    assert!(state.reveal_focused_workspace);
+    assert!(outcome.repaint);
+    state.record_binding(
+        crate::input::KeybindMatch::Action(crate::input::KeybindAction::ToggleSpaceTree),
+        &mut outcome,
+    );
+    assert_eq!(
+        state.space_list_mode,
+        super::space_list::SpaceListMode::List
+    );
+}
+
+#[test]
+fn global_menu_lists_space_tree_toggle() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    let items = global_menu::global_menu_items(state.snapshot.as_deref().expect("snapshot"));
+    let position = items
+        .iter()
+        .position(|(label, _)| *label == "space tree")
+        .expect("space tree item");
+    assert_eq!(
+        items[position].1,
+        global_menu::ClientGlobalMenuAction::Binding(crate::input::KeybindAction::ToggleSpaceTree)
+    );
+    assert_eq!(items[position + 1].0, "detach");
 }

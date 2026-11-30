@@ -24,6 +24,8 @@ pub(super) struct ClientChromePreferences {
     pub(super) sidebar_collapsed: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) agent_panel_sort: Option<crate::config::AgentPanelSortConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) space_list_mode: Option<super::space_list::SpaceListMode>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) collapsed_groups: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -85,6 +87,20 @@ pub(super) fn store(path: &Path, preferences: ClientChromePreferences) -> Result
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn space_list_mode_round_trips_and_defaults_to_list() {
+        use super::super::space_list::SpaceListMode;
+        let p: super::ClientChromePreferences = serde_json::from_str("{}").unwrap();
+        assert_eq!(p.space_list_mode, None);
+        let p: super::ClientChromePreferences =
+            serde_json::from_str(r#"{"space_list_mode":"tree"}"#).unwrap();
+        assert_eq!(p.space_list_mode, Some(SpaceListMode::Tree));
+        assert_eq!(
+            serde_json::to_string(&super::ClientChromePreferences::default()).unwrap(),
+            "{}"
+        );
+    }
+
     use super::*;
 
     #[test]

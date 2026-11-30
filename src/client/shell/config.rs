@@ -54,6 +54,14 @@ impl ClientShellState {
         );
     }
 
+    pub(super) fn toggle_space_list_mode(&mut self, outcome: &mut ClientShellInput) {
+        self.space_list_mode = self.space_list_mode.toggled();
+        self.space_list_mode_manual = true;
+        self.reveal_focused_workspace = true;
+        outcome.repaint = true;
+        self.persist_chrome_preferences(outcome);
+    }
+
     pub(super) fn persist_chrome_preferences(&mut self, outcome: &mut ClientShellInput) {
         let Some(path) = self.config.preferences_path.as_deref() else {
             return;
@@ -87,6 +95,7 @@ impl ClientShellState {
             agent_panel_sort: self
                 .agent_panel_sort_manual
                 .then_some(self.config.agent_panel_sort),
+            space_list_mode: self.space_list_mode_manual.then_some(self.space_list_mode),
             collapsed_groups,
             remote_collapsed_groups,
         };
