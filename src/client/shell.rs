@@ -40,6 +40,9 @@ use text_editor::TextEditor;
 use word_selection::ClientWordSelection;
 
 pub(in crate::client::shell) use render::sidebar;
+pub(in crate::client) use render::{
+    button, display_width, panel, popup, put_right_text, put_text, row,
+};
 pub(crate) use state::*;
 #[cfg(test)]
 pub(super) use surface_patch::apply_composed_surface_patch;

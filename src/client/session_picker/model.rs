@@ -215,6 +215,10 @@ impl PickerState {
             .collect()
     }
 
+    pub(crate) fn preselect(&self) -> Option<&str> {
+        self.options.preselect.as_deref()
+    }
+
     pub(crate) fn selected(&self) -> usize {
         self.selected
     }

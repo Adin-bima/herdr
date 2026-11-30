@@ -9,6 +9,7 @@ mod tabs;
 
 pub(super) use super::agent_sidebar::{ordered_agent_pane_ids, render_agent_panel};
 pub(super) use super::aggregate_navigation::navigator_rows as client_navigator_rows;
+pub(in crate::client) use overlays::{button, panel, popup, row};
 pub(super) use overlays::{render_client_overlay, render_context_menu, render_global_menu};
 pub(super) use sidebar::{render_collapsed_sidebar, render_sidebar, workspace_entries};
 pub(super) use tabs::{render_tab_bar, tab_bar_status_width};
@@ -340,7 +341,13 @@ pub(super) fn render_shell(
     hits
 }
 
-pub(super) fn put_right_text(buffer: &mut Buffer, area: Rect, y: u16, text: &str, style: Style) {
+pub(in crate::client) fn put_right_text(
+    buffer: &mut Buffer,
+    area: Rect,
+    y: u16,
+    text: &str,
+    style: Style,
+) {
     let width = display_width(text).min(area.width);
     put_text(
         buffer,
@@ -365,13 +372,20 @@ pub(super) fn put_segment(
     x.saturating_add(width)
 }
 
-pub(super) fn put_text(buffer: &mut Buffer, x: u16, y: u16, width: u16, text: &str, style: Style) {
+pub(in crate::client) fn put_text(
+    buffer: &mut Buffer,
+    x: u16,
+    y: u16,
+    width: u16,
+    text: &str,
+    style: Style,
+) {
     if width == 0 || y >= buffer.area.bottom() || x >= buffer.area.right() {
         return;
     }
     buffer.set_stringn(x, y, text, width as usize, style);
 }
 
-pub(super) fn display_width(text: &str) -> u16 {
+pub(in crate::client) fn display_width(text: &str) -> u16 {
     UnicodeWidthStr::width(text).min(u16::MAX as usize) as u16
 }
