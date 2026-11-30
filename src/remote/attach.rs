@@ -2743,7 +2743,8 @@ fn preview_assets_for_build<'a>(
     }
     let build = manifest.builds.get(build_id).ok_or_else(|| {
         io::Error::other(format!(
-            "preview manifest no longer includes build {build_id}; run `herdr update` locally or set {REMOTE_BINARY_ENV_VAR}=target/release/herdr"
+            "preview manifest no longer includes build {build_id}; {} or set {REMOTE_BINARY_ENV_VAR}=target/release/herdr",
+            crate::update::local_update_hint(crate::build_info::FORK_DISTRIBUTION)
         ))
     })?;
     Ok((build.protocol, &build.assets))

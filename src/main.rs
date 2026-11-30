@@ -640,7 +640,10 @@ fn main() -> io::Result<()> {
                 "herdr status [server|client]",
                 "Show local client and running server status",
             ),
-            ("herdr update", "Download and install the latest version"),
+            (
+                "herdr update",
+                update::update_help_description(build_info::FORK_DISTRIBUTION),
+            ),
             ("herdr completion zsh", "Generate shell completions for zsh"),
             (
                 "herdr server stop",

@@ -2193,6 +2193,24 @@ pub(crate) fn fork_update_block(fork: Option<&str>) -> Option<String> {
     })
 }
 
+/// Help text for `herdr update`; fork builds cannot self-update.
+pub(crate) fn update_help_description(fork: Option<&str>) -> &'static str {
+    if fork.is_some() {
+        "Self-update is disabled in this fork build"
+    } else {
+        "Download and install the latest version"
+    }
+}
+
+/// How a message tells the user to bring the local client up to date.
+pub(crate) fn local_update_hint(fork: Option<&str>) -> String {
+    if fork.is_some() {
+        format!("{FORK_UPDATE_COMMAND} locally")
+    } else {
+        "run `herdr update` locally".to_owned()
+    }
+}
+
 /// Manual self-update command (`herdr update`).
 pub fn self_update(options: SelfUpdateOptions) -> Result<Version, String> {
     if let Some(block) = fork_update_block(crate::build_info::FORK_DISTRIBUTION) {
@@ -3272,6 +3290,19 @@ mod tests {
     #[test]
     fn upstream_build_has_no_fork_block() {
         assert_eq!(fork_update_block(None), None);
+    }
+
+    #[test]
+    fn update_advice_matches_fork_block() {
+        assert_eq!(
+            update_help_description(None),
+            "Download and install the latest version"
+        );
+        assert_eq!(local_update_hint(None), "run `herdr update` locally");
+        let fork = Some("Adin-bima/herdr");
+        assert!(!update_help_description(fork).contains("Download"));
+        assert!(!local_update_hint(fork).contains("herdr update"));
+        assert!(local_update_hint(fork).contains(FORK_UPDATE_COMMAND));
     }
 
     #[test]
