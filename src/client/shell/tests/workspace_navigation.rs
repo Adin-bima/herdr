@@ -1465,3 +1465,30 @@ fn deep_tree_mobile_labels_keep_room() {
         }
     }
 }
+
+#[test]
+fn hidden_search_closes_instead_of_swallowing_keys() {
+    let mut state = search_state(super::space_list::SpaceListMode::List);
+    enter_navigation(&mut state);
+    preview_key(&mut state, b"/");
+    type_search(&mut state, "wave");
+    state.sidebar_collapsed = true;
+    state.handle_input_bytes(b"x");
+    assert!(state.space_search.is_none());
+
+    let mut state = search_state(super::space_list::SpaceListMode::List);
+    enter_navigation(&mut state);
+    preview_key(&mut state, b"/");
+    type_search(&mut state, "wave");
+    state.sidebar_collapsed = true;
+    state.compose(100, 28);
+    assert!(state.space_search.is_none());
+
+    let mut state = search_state(super::space_list::SpaceListMode::List);
+    enter_navigation(&mut state);
+    preview_key(&mut state, b"/");
+    type_search(&mut state, "wave");
+    state.compose(30, 28);
+    assert!(state.mobile_layout_active());
+    assert!(state.space_search.is_none());
+}

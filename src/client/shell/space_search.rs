@@ -20,12 +20,24 @@ pub(super) fn space_matches(workspace: &ClientShellWorkspace, query_lower: &str)
 }
 
 impl ClientShellState {
+    /// Whether an open search would be drawn: only the expanded desktop
+    /// sidebar in navigate mode shows it.
+    pub(super) fn space_search_visible(&self) -> bool {
+        self.mode == ClientShellMode::Navigate
+            && !self.sidebar_collapsed
+            && !self.mobile_layout_active()
+    }
+
+    /// Closes a search that can no longer be seen, so it cannot keep taking keys.
+    pub(super) fn close_hidden_space_search(&mut self) {
+        if self.space_search.is_some() && !self.space_search_visible() {
+            self.space_search = None;
+        }
+    }
+
     /// Lowercased query, `None` when search is closed, empty or not visible.
     pub(super) fn space_filter(&self) -> Option<String> {
-        if self.mode != ClientShellMode::Navigate
-            || self.sidebar_collapsed
-            || self.mobile_layout_active()
-        {
+        if !self.space_search_visible() {
             return None;
         }
         self.space_search.as_ref()?.filter()
@@ -53,6 +65,7 @@ impl ClientShellState {
         key: &crate::input::TerminalKey,
         outcome: &mut ClientShellInput,
     ) -> bool {
+        self.close_hidden_space_search();
         if self.space_search.is_none() || self.config.keybinds.matches_prefix(key) {
             return false;
         }

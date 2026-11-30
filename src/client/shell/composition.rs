@@ -165,12 +165,8 @@ impl ClientShellState {
             self.reveal_mobile_workspace = true;
         }
         self.last_composed_size = Some((cols, rows));
-        if self.mode != ClientShellMode::Navigate {
-            self.space_search = None;
-        }
-        let search_visible = self.mode == ClientShellMode::Navigate
-            && !self.sidebar_collapsed
-            && !self.mobile_layout_active();
+        self.close_hidden_space_search();
+        let search_visible = self.space_search_visible();
         let valid_navigation_target = self.mode == ClientShellMode::Navigate
             && self
                 .navigate_workspace_id
