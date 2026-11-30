@@ -1442,12 +1442,20 @@ impl Workspace {
 mod tests {
     #[test]
     fn reserving_ids_skips_referenced_parent_ids() {
+        // The id counter is shared by every test in the process, so the parent
+        // is picked above its current value: a fixed id could already be
+        // behind it and pass without reserving anything. The margin stays
+        // small because other tests expect short generated ids.
+        let current = NEXT_WORKSPACE_ID.load(Ordering::Relaxed) as usize;
+        let parent_number = current + 64;
+        let parent = format!("w{}", encode_public_number(parent_number));
+        assert_eq!(public_workspace_number(&parent), Some(parent_number));
         let mut child = Workspace::test_new("child");
         child.id = "w2".into();
-        child.parent_workspace_id = Some("wZ".into());
+        child.parent_workspace_id = Some(parent);
         reserve_workspace_ids(&[child]);
         let generated = generate_workspace_id();
-        assert!(public_workspace_number(&generated) > public_workspace_number("wZ"));
+        assert!(public_workspace_number(&generated) > Some(parent_number));
     }
 
     use super::*;
