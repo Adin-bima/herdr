@@ -31,6 +31,7 @@ mod image_files;
 mod input;
 mod loop_config;
 mod notifications;
+pub(crate) mod session_picker;
 mod shell;
 mod shell_runtime;
 mod startup;
