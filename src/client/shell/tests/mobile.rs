@@ -722,3 +722,44 @@ fn mobile_switcher_wraps_long_workspace_label() {
     assert_eq!(state.space_layout.computations, computations);
     assert_eq!(super::space_layout::uncached_builds(), 0);
 }
+
+#[test]
+fn mobile_header_wraps_a_long_space_label() {
+    let label = "wave reviewer MED-6620 orchestrator for the long running consult";
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut projected = snapshot();
+    projected.workspaces[0].label = label.into();
+    state.set_snapshot(Box::new(projected));
+    state.set_pane_surface(surface());
+    let frame = state.compose(44, 20).expect("mobile shell");
+    let header = state.layout(44, 20).mobile_header;
+    assert!(header.height > 2, "{header:?}");
+    assert_eq!(
+        state.surface_size(44, 20).rows,
+        20 - header.height,
+        "the pane surface yields the header rows"
+    );
+    let lines = crate::client::shell::mobile::mobile_header_label_lines(
+        state.snapshot.as_deref().unwrap(),
+        44,
+    );
+    assert_eq!(
+        lines.concat().split_whitespace().collect::<String>(),
+        label.split_whitespace().collect::<String>()
+    );
+    assert_eq!(usize::from(header.height), lines.len() + 1);
+    let width = usize::from(frame.width);
+    for (row, line) in lines.iter().enumerate() {
+        let text = frame.cells[row * width..(row + 1) * width]
+            .iter()
+            .map(|cell| cell.symbol.as_str())
+            .collect::<String>();
+        assert!(text.contains(line.as_str()), "row {row}: {text:?}");
+        assert!(!text.contains('…'), "row {row}: {text:?}");
+    }
+
+    let mut short = snapshot();
+    short.revision = 2;
+    state.set_snapshot(Box::new(short));
+    assert_eq!(state.layout(44, 20).mobile_header.height, 2);
+}

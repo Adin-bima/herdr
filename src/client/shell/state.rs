@@ -1300,7 +1300,19 @@ impl ClientShellState {
             self.sidebar_collapsed,
             self.focused_tab_count(),
             self.sidebar_width,
+            self.mobile_label_rows(cols),
         )
+    }
+
+    /// Rows the mobile header needs for the focused space's label at `cols`.
+    fn mobile_label_rows(&self, cols: u16) -> u16 {
+        if cols > self.config.mobile_width_threshold {
+            return 1;
+        }
+        self.snapshot.as_deref().map_or(1, |snapshot| {
+            let lines = super::mobile::mobile_header_label_lines(snapshot, cols);
+            u16::try_from(lines.len()).unwrap_or(u16::MAX)
+        })
     }
 
     pub(crate) fn surface_size(&self, cols: u16, rows: u16) -> ClientSurfaceSize {

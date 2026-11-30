@@ -421,9 +421,13 @@ impl ClientShellConfig {
         sidebar_collapsed: bool,
         tab_count: usize,
         sidebar_width: u16,
+        mobile_label_rows: u16,
     ) -> ClientShellLayout {
         if cols <= self.mobile_width_threshold {
-            let header_height = rows.min(2);
+            // One row per label line, at most a third of the screen, plus the
+            // agent summary row.
+            let label_rows = mobile_label_rows.clamp(1, (rows / 3).max(1));
+            let header_height = rows.min(label_rows.saturating_add(1));
             return ClientShellLayout {
                 sidebar: Rect::default(),
                 tab_bar: Rect::default(),
@@ -492,7 +496,7 @@ impl ClientShellConfig {
             .unwrap_or(self.sidebar_width)
             .clamp(min_width, max_width);
         let surface = self
-            .layout(cols, rows, sidebar_collapsed, 0, sidebar_width)
+            .layout(cols, rows, sidebar_collapsed, 0, sidebar_width, 1)
             .pane_surface;
         ClientSurfaceSize {
             cols: surface.width.max(1),

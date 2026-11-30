@@ -108,7 +108,7 @@ fn render_header_status(
         return;
     };
     let tab_status = compact_tab_status(snapshot, workspace);
-    let tab_width = display_width(&tab_status).saturating_add(1).min(area.width);
+    let tab_width = header_tab_width(&tab_status, area.width);
     let name_width = area.width.saturating_sub(tab_width);
     put_text(
         buffer,
@@ -123,17 +123,32 @@ fn render_header_status(
             .fg(status_color(workspace.agent_status, palette))
             .bg(palette.panel_bg),
     );
-    put_text(
-        buffer,
-        area.x.saturating_add(3),
-        area.y,
-        name_width.saturating_sub(3),
-        &crate::ui::truncate_end(&workspace.label, usize::from(name_width.saturating_sub(4))),
-        Style::default()
-            .fg(palette.text)
-            .bg(palette.panel_bg)
-            .add_modifier(Modifier::BOLD),
-    );
+    // The layout sized the header for every label line plus the agent
+    // summary; a header clipped by a short terminal ends the label with an
+    // ellipsis on its last label row.
+    let lines = header_label_lines(&workspace.label, name_width);
+    let label_rows = usize::from(area.height.saturating_sub(1).max(1));
+    for (row, line) in lines.iter().enumerate().take(label_rows) {
+        let line = if row + 1 == label_rows && lines.len() > label_rows {
+            crate::ui::truncate_end(
+                &format!("{line} {}", lines[row + 1..].join(" ")),
+                usize::from(name_width.saturating_sub(4)),
+            )
+        } else {
+            line.clone()
+        };
+        put_text(
+            buffer,
+            area.x.saturating_add(3),
+            area.y + row as u16,
+            name_width.saturating_sub(3),
+            &line,
+            Style::default()
+                .fg(palette.text)
+                .bg(palette.panel_bg)
+                .add_modifier(Modifier::BOLD),
+        );
+    }
     put_text(
         buffer,
         area.right().saturating_sub(tab_width).saturating_add(1),
@@ -145,11 +160,43 @@ fn render_header_status(
     if area.height > 1 {
         render_agent_summary(
             buffer,
-            Rect::new(area.x, area.y + 1, area.width, 1),
+            Rect::new(area.x, area.bottom() - 1, area.width, 1),
             snapshot,
             config,
         );
     }
+}
+
+fn header_tab_width(tab_status: &str, status_width: u16) -> u16 {
+    display_width(tab_status)
+        .saturating_add(1)
+        .min(status_width)
+}
+
+fn header_label_lines(label: &str, name_width: u16) -> Vec<String> {
+    let width = usize::from(name_width.saturating_sub(4));
+    super::space_layout::wrap_label(label, width, width)
+}
+
+/// Lines the mobile header draws for the focused space's label in a header
+/// `header_width` columns wide. Empty when no space is focused.
+pub(super) fn mobile_header_label_lines(
+    snapshot: &ClientShellSnapshot,
+    header_width: u16,
+) -> Vec<String> {
+    let Some(workspace) = snapshot.focused_workspace_id.as_deref().and_then(|id| {
+        snapshot
+            .workspaces
+            .iter()
+            .find(|workspace| workspace.workspace_id == id)
+    }) else {
+        return Vec::new();
+    };
+    let status_width = header_width
+        .saturating_sub(MOBILE_BUTTON_WIDTH.min(header_width))
+        .saturating_sub(1);
+    let tab_width = header_tab_width(&compact_tab_status(snapshot, workspace), status_width);
+    header_label_lines(&workspace.label, status_width.saturating_sub(tab_width))
 }
 
 fn render_header_button(
