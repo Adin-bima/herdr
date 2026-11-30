@@ -727,6 +727,7 @@ fn success_response_round_trips() {
                 surface_interest: true,
                 health_check: true,
                 ssh_agent_registration: false,
+                workspace_parents: false,
             }),
         },
     };
@@ -768,6 +769,29 @@ fn session_snapshot_request_and_response_round_trip() {
     assert!(json.contains("\"type\":\"session_snapshot\""));
     let restored: SuccessResponse = serde_json::from_str(&json).unwrap();
     assert_eq!(restored, response);
+}
+
+#[test]
+fn create_child_requests_round_trip() {
+    let json = r#"{"id":"r","method":"workspace.create_child","params":{"focus":false,"parent_workspace_id":"w1"}}"#;
+    let req: Request = serde_json::from_str(json).unwrap();
+    assert!(
+        matches!(&req.method, Method::WorkspaceCreateChild(p) if p.parent_workspace_id == "w1")
+    );
+    assert_eq!(
+        serde_json::to_value(&req).unwrap(),
+        serde_json::from_str::<serde_json::Value>(json).unwrap()
+    );
+
+    let json = r#"{"id":"r","method":"worktree.create_child","params":{"branch":"b","focus":false,"parent_workspace_id":"w1"}}"#;
+    let req: Request = serde_json::from_str(json).unwrap();
+    assert!(
+        matches!(&req.method, Method::WorktreeCreateChild(p) if p.parent_workspace_id == "w1" && p.worktree.branch.as_deref() == Some("b"))
+    );
+    assert_eq!(
+        serde_json::to_value(&req).unwrap(),
+        serde_json::from_str::<serde_json::Value>(json).unwrap()
+    );
 }
 
 #[test]

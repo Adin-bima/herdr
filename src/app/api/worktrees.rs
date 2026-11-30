@@ -1149,6 +1149,7 @@ mod tests {
                 repo_name: "herdr".into(),
                 label: None,
                 focus: false,
+                parent_workspace_id: None,
                 respond_to,
             }),
             result: Ok(()),
@@ -1172,6 +1173,90 @@ mod tests {
                 .worktree_space()
                 .map(|membership| membership.label.as_str()),
             Some("other")
+        );
+
+        for (_, runtime) in app.terminal_runtimes.drain() {
+            runtime.shutdown();
+        }
+        let _ = std::fs::remove_dir_all(checkout);
+        let _ = std::fs::remove_dir_all(repo);
+    }
+
+    #[tokio::test]
+    async fn worktree_create_child_records_parent_only_for_new_workspace() {
+        let mut app = test_app();
+        let repo = create_committed_repo("api-worktree-create-child-repo");
+        let checkout = unique_temp_path("api-worktree-create-child-checkout");
+        std::fs::create_dir_all(&checkout).unwrap();
+        let checkout_key = crate::worktree::canonical_or_original(&checkout);
+        let mut source = Workspace::test_new("source");
+        source.identity_cwd = repo.clone();
+        let source_id = source.id.clone();
+        app.state.workspaces = vec![source];
+
+        let finish = |app: &mut App, operation_id: u64, parent: &str| {
+            app.pending_api_worktree_creates
+                .insert(checkout_key.clone(), operation_id);
+            let (respond_to, response_rx) = response_channel();
+            app.handle_api_worktree_add_finished(WorktreeAddResult {
+                path: checkout.clone(),
+                api_request: Some(ApiWorktreeAddRequest {
+                    id: "req".into(),
+                    operation_id,
+                    checkout_key: checkout_key.clone(),
+                    source_workspace_id: Some(source_id.clone()),
+                    source_existing_membership: None,
+                    source_checkout_path: repo.clone(),
+                    source_repo_root: repo.clone(),
+                    repo_key: "repo-key".into(),
+                    repo_name: "herdr".into(),
+                    label: None,
+                    focus: false,
+                    parent_workspace_id: Some(parent.into()),
+                    respond_to,
+                }),
+                result: Ok(()),
+            });
+            let response = response_rx
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .expect("create completion should respond");
+            let success: SuccessResponse = serde_json::from_str(&response).unwrap();
+            assert!(matches!(
+                success.result,
+                ResponseResult::WorktreeCreated { .. }
+            ));
+        };
+
+        let checkout_workspace = |app: &App| {
+            let matches: Vec<usize> = app
+                .state
+                .workspaces
+                .iter()
+                .enumerate()
+                .filter(|(_, ws)| {
+                    crate::worktree::canonical_or_original(&ws.identity_cwd) == checkout_key
+                })
+                .map(|(idx, _)| idx)
+                .collect();
+            assert_eq!(matches.len(), 1);
+            matches[0]
+        };
+
+        finish(&mut app, 1, &source_id);
+        let workspace_count = app.state.workspaces.len();
+        let idx = checkout_workspace(&app);
+        assert_eq!(
+            app.state.workspaces[idx].parent_workspace_id.as_deref(),
+            Some(source_id.as_str())
+        );
+
+        // The checkout is already open: its parent must not be rewritten.
+        finish(&mut app, 2, "wOther");
+        assert_eq!(app.state.workspaces.len(), workspace_count);
+        let idx = checkout_workspace(&app);
+        assert_eq!(
+            app.state.workspaces[idx].parent_workspace_id.as_deref(),
+            Some(source_id.as_str())
         );
 
         for (_, runtime) in app.terminal_runtimes.drain() {

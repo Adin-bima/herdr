@@ -25,7 +25,12 @@ impl App {
                 true
             }
             crate::api::schema::Method::WorktreeCreate(params) => {
-                self.start_api_worktree_create(request.id, params, respond_to);
+                self.start_api_worktree_create(request.id, params, None, respond_to);
+                true
+            }
+            crate::api::schema::Method::WorktreeCreateChild(params) => {
+                let parent = self.resolve_parent_workspace_id(&params.parent_workspace_id);
+                self.start_api_worktree_create(request.id, params.worktree, parent, respond_to);
                 true
             }
             crate::api::schema::Method::WorktreeRemove(params) => {
@@ -101,6 +106,7 @@ impl App {
         &mut self,
         id: String,
         params: WorktreeCreateParams,
+        parent_workspace_id: Option<String>,
         respond_to: std::sync::mpsc::Sender<String>,
     ) {
         let branch = params
@@ -188,6 +194,7 @@ impl App {
             repo_name: source.repo_name,
             label: params.label,
             focus: params.focus,
+            parent_workspace_id,
             respond_to,
         };
         let source_checkout_path = api_request.source_checkout_path.clone();
@@ -483,6 +490,11 @@ impl App {
         if let Some(label) = api.label {
             if let Some(ws) = self.state.workspaces.get_mut(ws_idx) {
                 ws.set_custom_name(label);
+            }
+        }
+        if created_workspace {
+            if let Some(ws) = self.state.workspaces.get_mut(ws_idx) {
+                ws.parent_workspace_id = api.parent_workspace_id;
             }
         }
         self.state.mark_session_dirty();

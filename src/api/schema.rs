@@ -145,6 +145,8 @@ operations::define_operations! {
     PluginPaneOpen(PluginPaneOpenParams) => "plugin.pane.open", true, false;
     PluginPaneFocus(PluginPaneFocusParams) => "plugin.pane.focus", true, false;
     PluginPaneClose(PluginPaneCloseParams) => "plugin.pane.close", true, false;
+    WorkspaceCreateChild(WorkspaceCreateChildParams) => "workspace.create_child", true, false;
+    WorktreeCreateChild(WorktreeCreateChildParams) => "worktree.create_child", true, false;
 }
 
 #[cfg(test)]

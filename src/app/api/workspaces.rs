@@ -36,10 +36,21 @@ impl App {
         )
     }
 
+    /// Normalizes a requested parent (stable id or display number) to a stable
+    /// workspace id. Unknown parents resolve to `None` so spawning never fails.
+    pub(crate) fn resolve_parent_workspace_id(&self, requested: &str) -> Option<String> {
+        let index = self.parse_workspace_id(requested)?;
+        self.state
+            .workspaces
+            .get(index)
+            .map(|workspace| workspace.id.clone())
+    }
+
     pub(super) fn handle_workspace_create(
         &mut self,
         id: String,
         params: WorkspaceCreateParams,
+        parent_workspace_id: Option<String>,
     ) -> String {
         let source_workspace_index = if params.cwd.is_some() {
             None
@@ -73,6 +84,10 @@ impl App {
                         crate::logging::workspace_renamed(&workspace.id);
                     }
                 }
+                if let Some(workspace) = self.state.workspaces.get_mut(index) {
+                    workspace.parent_workspace_id = parent_workspace_id;
+                }
+                self.state.mark_session_dirty();
                 self.emit_workspace_open_events(index);
                 encode_success(
                     id,
@@ -449,6 +464,7 @@ mod tests {
                 label: None,
                 env: Default::default(),
             },
+            None,
         );
 
         let success: SuccessResponse = serde_json::from_str(&response).unwrap();
@@ -510,6 +526,7 @@ mod tests {
                 label: None,
                 env: Default::default(),
             },
+            None,
         );
         let success: SuccessResponse = serde_json::from_str(&response).unwrap();
         assert!(matches!(
@@ -530,6 +547,7 @@ mod tests {
                 label: None,
                 env: Default::default(),
             },
+            None,
         );
         let error: ErrorResponse = serde_json::from_str(&invalid).unwrap();
         assert_eq!(error.error.code, "workspace_not_found");
@@ -543,6 +561,7 @@ mod tests {
                 label: None,
                 env: Default::default(),
             },
+            None,
         );
         let success: SuccessResponse = serde_json::from_str(&captured).unwrap();
         assert!(matches!(
@@ -555,6 +574,99 @@ mod tests {
         );
         shutdown_test_runtimes(&mut app);
         let _ = std::fs::remove_dir_all(&source_cwd);
+    }
+
+    async fn create_child_app() -> App {
+        use super::super::test_support::{exiting_test_command, shutdown_test_runtimes};
+        use crate::config::ShellModeConfig;
+
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(
+            &Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+        app.state.default_shell = exiting_test_command().into();
+        app.state.shell_mode = ShellModeConfig::NonLogin;
+        app.state.workspaces = vec![Workspace::test_new("first")];
+        app.state.active = Some(0);
+        app.state.selected = 0;
+        app.state.ensure_test_terminals();
+        shutdown_test_runtimes(&mut app);
+        app
+    }
+
+    fn create_child_request(parent: &str) -> crate::api::schema::Request {
+        crate::api::schema::Request {
+            id: "req".into(),
+            method: crate::api::schema::Method::WorkspaceCreateChild(
+                crate::api::schema::WorkspaceCreateChildParams {
+                    workspace: WorkspaceCreateParams {
+                        source_workspace_id: None,
+                        cwd: None,
+                        focus: false,
+                        label: None,
+                        env: Default::default(),
+                    },
+                    parent_workspace_id: parent.into(),
+                },
+            ),
+        }
+    }
+
+    #[tokio::test]
+    async fn workspace_create_child_records_existing_parent() {
+        use super::super::test_support::shutdown_test_runtimes;
+        let mut app = create_child_app().await;
+        let parent_id = app.state.workspaces[0].id.clone();
+
+        let response = app.handle_api_request(create_child_request(&parent_id));
+
+        let success: SuccessResponse = serde_json::from_str(&response).unwrap();
+        assert!(matches!(
+            success.result,
+            ResponseResult::WorkspaceCreated { .. }
+        ));
+        assert_eq!(
+            app.state.workspaces[1].parent_workspace_id.as_deref(),
+            Some(parent_id.as_str())
+        );
+        shutdown_test_runtimes(&mut app);
+    }
+
+    #[tokio::test]
+    async fn workspace_create_child_with_unknown_parent_creates_root() {
+        use super::super::test_support::shutdown_test_runtimes;
+        let mut app = create_child_app().await;
+
+        let response = app.handle_api_request(create_child_request("wQQ"));
+
+        let success: SuccessResponse = serde_json::from_str(&response).unwrap();
+        assert!(matches!(
+            success.result,
+            ResponseResult::WorkspaceCreated { .. }
+        ));
+        assert_eq!(app.state.workspaces.len(), 2);
+        assert_eq!(app.state.workspaces[1].parent_workspace_id, None);
+        shutdown_test_runtimes(&mut app);
+    }
+
+    #[tokio::test]
+    async fn workspace_create_child_normalizes_display_number_parent() {
+        use super::super::test_support::shutdown_test_runtimes;
+        let mut app = create_child_app().await;
+        let parent_id = app.state.workspaces[0].id.clone();
+
+        let response = app.handle_api_request(create_child_request("1"));
+
+        let _: SuccessResponse = serde_json::from_str(&response).unwrap();
+        assert_eq!(
+            app.state.workspaces[1].parent_workspace_id.as_deref(),
+            Some(parent_id.as_str())
+        );
+        shutdown_test_runtimes(&mut app);
     }
 
     fn app_with_linked_worktree() -> App {

@@ -75,6 +75,7 @@ fn default_capabilities() -> Option<ServerCapabilities> {
         surface_interest: true,
         health_check: true,
         ssh_agent_registration: false,
+        workspace_parents: true,
     })
 }
 
@@ -1085,6 +1086,11 @@ mod tests {
     }
 
     #[test]
+    fn ping_advertises_workspace_parents_capability() {
+        assert!(default_capabilities().unwrap().workspace_parents);
+    }
+
+    #[test]
     fn ssh_agent_registration_lasts_only_for_the_api_connection() {
         let directory = unique_test_path("agent-lease");
         fs::create_dir(&directory).unwrap();
@@ -1397,6 +1403,7 @@ mod tests {
                 surface_interest: true,
                 health_check: true,
                 ssh_agent_registration: false,
+                workspace_parents: false,
             }),
             None,
             None,

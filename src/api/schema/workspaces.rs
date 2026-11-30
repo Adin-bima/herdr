@@ -28,6 +28,15 @@ cli_params! {
     }
 }
 
+/// Creates a workspace and records which existing workspace spawned it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct WorkspaceCreateChildParams {
+    #[serde(flatten)]
+    pub workspace: WorkspaceCreateParams,
+    /// Workspace that spawned the new one. An unknown parent creates a root workspace.
+    pub parent_workspace_id: String,
+}
+
 cli_params! {
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
     pub struct WorkspaceCloseParams => WorkspaceCloseProjection {

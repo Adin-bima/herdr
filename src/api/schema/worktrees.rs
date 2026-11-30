@@ -51,6 +51,15 @@ cli_params! {
     }
 }
 
+/// Creates a worktree workspace and records which existing workspace spawned it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct WorktreeCreateChildParams {
+    #[serde(flatten)]
+    pub worktree: WorktreeCreateParams,
+    /// Workspace that spawned the new one. An unknown parent creates a root workspace.
+    pub parent_workspace_id: String,
+}
+
 cli_params! {
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema, Default)]
     pub struct WorktreeOpenParams => WorktreeOpenProjection {

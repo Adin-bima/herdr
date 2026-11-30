@@ -22,6 +22,8 @@ pub struct ApiWorktreeAddRequest {
     pub repo_name: String,
     pub label: Option<String>,
     pub focus: bool,
+    /// Resolved stable id of the workspace that spawned this one, if any.
+    pub parent_workspace_id: Option<String>,
     pub respond_to: std::sync::mpsc::Sender<String>,
 }
 

@@ -4380,6 +4380,48 @@
           ],
           "type": "object"
         },
+        "WorkspaceCreateChildParams": {
+          "description": "Creates a workspace and records which existing workspace spawned it.",
+          "properties": {
+            "cwd": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "env": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "focus": {
+              "default": false,
+              "type": "boolean"
+            },
+            "label": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "parent_workspace_id": {
+              "description": "Workspace that spawned the new one. An unknown parent creates a root workspace.",
+              "type": "string"
+            },
+            "source_workspace_id": {
+              "description": "Workspace whose focused pane supplies the `follow` cwd policy.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "parent_workspace_id"
+          ],
+          "type": "object"
+        },
         "WorkspaceCreateParams": {
           "properties": {
             "cwd": {
@@ -4547,6 +4589,62 @@
             "repo_root",
             "checkout_path",
             "is_linked_worktree"
+          ],
+          "type": "object"
+        },
+        "WorktreeCreateChildParams": {
+          "description": "Creates a worktree workspace and records which existing workspace spawned it.",
+          "properties": {
+            "base": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "branch": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "cwd": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "focus": {
+              "default": false,
+              "type": "boolean"
+            },
+            "label": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "parent_workspace_id": {
+              "description": "Workspace that spawned the new one. An unknown parent creates a root workspace.",
+              "type": "string"
+            },
+            "path": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "trust_repository": {
+              "type": "boolean"
+            },
+            "workspace_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "parent_workspace_id"
           ],
           "type": "object"
         },
@@ -6305,6 +6403,38 @@
             },
             "params": {
               "$ref": "#/schemas/request/$defs/PluginPaneCloseParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "workspace.create_child",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/WorkspaceCreateChildParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "worktree.create_child",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/WorktreeCreateChildParams"
             }
           },
           "required": [
@@ -10449,6 +10579,11 @@
             "surface_interest": {
               "default": false,
               "description": "Whether this server supports explicit client-shell surface interest.",
+              "type": "boolean"
+            },
+            "workspace_parents": {
+              "default": false,
+              "description": "Supports `workspace.create_child` and `worktree.create_child`, and reports\n`parent_workspace_id` on workspaces.",
               "type": "boolean"
             }
           },

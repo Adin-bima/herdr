@@ -1065,7 +1065,11 @@ impl App {
             Method::WorkspaceList(_) => return self.handle_workspace_list(request.id),
             Method::WorkspaceGet(target) => return self.handle_workspace_get(request.id, target),
             Method::WorkspaceCreate(params) => {
-                return self.handle_workspace_create(request.id, params);
+                return self.handle_workspace_create(request.id, params, None);
+            }
+            Method::WorkspaceCreateChild(params) => {
+                let parent = self.resolve_parent_workspace_id(&params.parent_workspace_id);
+                return self.handle_workspace_create(request.id, params.workspace, parent);
             }
             Method::WorkspaceFocus(target) => {
                 return self.handle_workspace_focus(request.id, target);
@@ -1098,6 +1102,14 @@ impl App {
                     request.id,
                     "invalid_request",
                     "worktree.create is handled asynchronously by the app runtime",
+                );
+            }
+            Method::WorktreeCreateChild(params) => {
+                let _ = params;
+                return responses::encode_error(
+                    request.id,
+                    "invalid_request",
+                    "worktree.create_child is handled asynchronously by the app runtime",
                 );
             }
             Method::WorktreeRemove(params) => {

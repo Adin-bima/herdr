@@ -55,4 +55,8 @@ pub struct ServerCapabilities {
     /// Supports connection-scoped `server.ssh_agent.register` on the local JSON API.
     #[serde(default)]
     pub ssh_agent_registration: bool,
+    /// Supports `workspace.create_child` and `worktree.create_child`, and reports
+    /// `parent_workspace_id` on workspaces.
+    #[serde(default)]
+    pub workspace_parents: bool,
 }
