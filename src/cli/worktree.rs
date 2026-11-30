@@ -4,7 +4,20 @@ pub(crate) mod bindings;
 pub(crate) use bindings::command;
 
 pub(super) fn run_worktree_command(args: &[String]) -> std::io::Result<i32> {
-    super::run_json_request(bindings::request(args))
+    let (mut request, flag) = match bindings::request_with_parent(args) {
+        Ok(parsed) => parsed,
+        Err(error) => return super::run_json_request(Err(error)),
+    };
+    if request.id == "cli:worktree:create" {
+        request.method = match super::workspace_parent::prepare_create(request.method, &flag)? {
+            Ok(method) => method,
+            Err(message) => {
+                eprintln!("{message}");
+                return Ok(2);
+            }
+        };
+    }
+    super::run_json_request(Ok(request))
 }
 
 fn normalize_path_arg(value: &str) -> std::io::Result<String> {

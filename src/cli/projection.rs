@@ -161,6 +161,16 @@ pub(crate) fn group_request(
     leaves: &[Leaf],
     args: &[String],
 ) -> Result<Request, ParseError> {
+    group_request_with(group, leaves, args, |_| ()).map(|(request, ())| request)
+}
+
+/// Like `group_request`, also reading `extra` from the selected leaf's matches.
+pub(crate) fn group_request_with<T>(
+    group: Command,
+    leaves: &[Leaf],
+    args: &[String],
+    extra: impl FnOnce(&ArgMatches) -> T,
+) -> Result<(Request, T), ParseError> {
     let group_name = group.get_name().to_owned();
     parse(
         group.bin_name(format!("herdr {group_name}")),
@@ -175,10 +185,11 @@ pub(crate) fn group_request(
                 .ok_or_else(|| {
                     ParseError::Usage(format!("unknown {group_name} command: {name}"))
                 })?;
-            Ok(Request {
+            let request = Request {
                 id: leaf.id.into(),
                 method: (leaf.method)(matches)?,
-            })
+            };
+            Ok((request, extra(matches)))
         },
     )
 }

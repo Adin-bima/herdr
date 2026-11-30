@@ -9,6 +9,7 @@ use crate::api::schema::workspaces::{
 use crate::api::schema::{EmptyParams, Method, Request, WorkspaceTarget};
 
 use super::projection::{cli_projection, Field, Input, ParseError};
+use super::workspace_parent::{parent_args, ParentFlag};
 
 pub(crate) use super::projection::{boolean, optional_text};
 
@@ -125,6 +126,12 @@ impl Leaf {
     }
 }
 
+fn create_arguments() -> Vec<Arg> {
+    let mut arguments = WorkspaceCreateProjection::arguments();
+    arguments.extend(parent_args());
+    arguments
+}
+
 pub(crate) const LEAVES: [Leaf; 7] = [
     Leaf {
         name: "list",
@@ -139,7 +146,7 @@ pub(crate) const LEAVES: [Leaf; 7] = [
         about: "Create a workspace",
         id: "cli:workspace:create",
         quiet: false,
-        arguments: WorkspaceCreateProjection::arguments,
+        arguments: create_arguments,
         method: |matches| {
             WorkspaceCreateProjection::from_matches(matches).map(Method::WorkspaceCreate)
         },
@@ -196,6 +203,26 @@ pub(crate) const LEAVES: [Leaf; 7] = [
     },
 ];
 
+/// Parses `workspace create`, returning the plain request and the parent flags.
+pub(crate) fn parse_create(args: &[String]) -> Result<(Request, ParentFlag), ParseError> {
+    let leaf = LEAVES
+        .iter()
+        .find(|leaf| leaf.name == "create")
+        .ok_or_else(|| ParseError::Usage("missing workspace create command".into()))?;
+    let (method, flag) = super::projection::parse(
+        leaf.command().bin_name("herdr workspace create"),
+        args,
+        |matches| Ok(((leaf.method)(matches)?, ParentFlag::from_matches(matches))),
+    )?;
+    Ok((
+        Request {
+            id: leaf.id.into(),
+            method,
+        },
+        flag,
+    ))
+}
+
 pub(crate) fn command() -> Command {
     Command::new("workspace")
         .about("Manage workspaces over the socket API")
@@ -247,6 +274,29 @@ mod tests {
                 "id": "cli:workspace:create", "method": "workspace.create", "params": {"focus": false}
             })
         );
+    }
+
+    fn args(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[test]
+    fn create_parses_parent_flags() {
+        let (req, flag) = parse_create(&args(&["--parent", "w3", "--label", "x"])).unwrap();
+        assert_eq!(flag, ParentFlag::Explicit("w3".into()));
+        assert_eq!(
+            serde_json::to_value(req).unwrap()["method"],
+            "workspace.create"
+        );
+        assert_eq!(
+            parse_create(&args(&["--no-parent"])).unwrap().1,
+            ParentFlag::Disabled
+        );
+        assert_eq!(parse_create(&args(&[])).unwrap().1, ParentFlag::Inherit);
+        assert!(matches!(
+            parse_create(&args(&["--parent", "w1", "--no-parent"])),
+            Err(ParseError::Clap(_))
+        ));
     }
 
     #[test]

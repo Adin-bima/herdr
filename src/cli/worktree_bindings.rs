@@ -7,6 +7,7 @@ use crate::api::schema::worktrees::{
 use crate::api::schema::{Method, Request};
 
 use super::super::projection::{self, Input, Leaf, ParseError};
+use super::super::workspace_parent::{parent_args, ParentFlag};
 
 pub(crate) fn path(name: &'static str) -> Input<Option<String>> {
     Input::value(name, "PATH", |slot, value| {
@@ -56,6 +57,7 @@ pub(crate) fn command() -> Command {
         .about("Manage Git worktree-backed workspaces")
         .subcommand_required(true)
         .subcommands(LEAVES.iter().map(Leaf::command))
+        .mut_subcommand("create", |create| create.args(parent_args()))
         .mut_subcommand("open", |open| {
             open.group(
                 clap::ArgGroup::new("open_target")
@@ -65,8 +67,14 @@ pub(crate) fn command() -> Command {
         })
 }
 
+#[cfg(test)]
 pub(crate) fn request(args: &[String]) -> Result<Request, ParseError> {
     projection::group_request(command(), &LEAVES, args)
+}
+
+/// Like `request`, also returning the `--parent` / `--no-parent` flags of `create`.
+pub(crate) fn request_with_parent(args: &[String]) -> Result<(Request, ParentFlag), ParseError> {
+    projection::group_request_with(command(), &LEAVES, args, ParentFlag::from_matches)
 }
 
 #[cfg(test)]
@@ -190,5 +198,31 @@ mod tests {
         assert!(
             matches!(parse(&["open", "--help"]), Err(ParseError::Clap(error)) if error.exit_code() == 0)
         );
+    }
+
+    #[test]
+    fn create_parses_parent_flags() {
+        let owned = |args: &[&str]| args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>();
+        let (req, flag) =
+            request_with_parent(&owned(&["create", "--parent", "w3", "--label", "x"])).unwrap();
+        assert_eq!(flag, ParentFlag::Explicit("w3".into()));
+        assert_eq!(
+            serde_json::to_value(req).unwrap()["method"],
+            "worktree.create"
+        );
+        assert_eq!(
+            request_with_parent(&owned(&["create", "--no-parent"]))
+                .unwrap()
+                .1,
+            ParentFlag::Disabled
+        );
+        assert!(matches!(
+            request_with_parent(&owned(&["create", "--parent", "w1", "--no-parent"])),
+            Err(ParseError::Clap(_))
+        ));
+        assert!(matches!(
+            request_with_parent(&owned(&["open", "--branch", "b", "--parent", "w1"])),
+            Err(ParseError::Clap(_))
+        ));
     }
 }

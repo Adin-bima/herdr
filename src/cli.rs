@@ -38,6 +38,7 @@ mod target;
 mod title;
 mod workspace;
 pub(crate) mod workspace_bindings;
+mod workspace_parent;
 pub(crate) mod worktree;
 
 const TERMINAL_SESSION_OBSERVE_USAGE: &str =

@@ -1,5 +1,5 @@
 use super::projection::ParseError;
-use super::workspace_bindings::{command, LEAVES};
+use super::workspace_bindings::{command, parse_create, LEAVES};
 
 pub(super) fn run_workspace_command(args: &[String]) -> std::io::Result<i32> {
     let print_commands = || eprintln!("{}", super::projection::group_commands(&command()));
@@ -15,6 +15,9 @@ pub(super) fn run_workspace_command(args: &[String]) -> std::io::Result<i32> {
         print_commands();
         return Ok(2);
     };
+    if leaf.name == "create" {
+        return run_create(&args[1..]);
+    }
     let request = match leaf.request(&args[1..]) {
         Ok(request) => request,
         Err(ParseError::Usage(message)) => {
@@ -29,4 +32,24 @@ pub(super) fn run_workspace_command(args: &[String]) -> std::io::Result<i32> {
     } else {
         super::print_response(&super::send_request(&request)?)
     }
+}
+
+fn run_create(args: &[String]) -> std::io::Result<i32> {
+    let (mut request, flag) = match parse_create(args) {
+        Ok(parsed) => parsed,
+        Err(ParseError::Usage(message)) => {
+            eprintln!("{message}");
+            return Ok(2);
+        }
+        Err(ParseError::Io(error)) => return Err(error),
+        Err(ParseError::Clap(error)) => return super::print_clap_error(&error),
+    };
+    request.method = match super::workspace_parent::prepare_create(request.method, &flag)? {
+        Ok(method) => method,
+        Err(message) => {
+            eprintln!("{message}");
+            return Ok(2);
+        }
+    };
+    super::print_response(&super::send_request(&request)?)
 }
