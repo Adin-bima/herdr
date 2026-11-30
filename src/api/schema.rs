@@ -147,6 +147,7 @@ operations::define_operations! {
     PluginPaneClose(PluginPaneCloseParams) => "plugin.pane.close", true, false;
     WorkspaceCreateChild(WorkspaceCreateChildParams) => "workspace.create_child", true, false;
     WorktreeCreateChild(WorktreeCreateChildParams) => "worktree.create_child", true, false;
+    WorkspaceSetParent(WorkspaceSetParentParams) => "workspace.set_parent", true, false;
 }
 
 #[cfg(test)]

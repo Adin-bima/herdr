@@ -4554,6 +4554,25 @@
           ],
           "type": "object"
         },
+        "WorkspaceSetParentParams": {
+          "description": "Sets or clears the workspace that spawned `workspace_id`.",
+          "properties": {
+            "parent_workspace_id": {
+              "description": "New parent. Omit to clear the parent.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "workspace_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "workspace_id"
+          ],
+          "type": "object"
+        },
         "WorkspaceTarget": {
           "properties": {
             "workspace_id": {
@@ -6435,6 +6454,22 @@
             },
             "params": {
               "$ref": "#/schemas/request/$defs/WorktreeCreateChildParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "workspace.set_parent",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/WorkspaceSetParentParams"
             }
           },
           "required": [

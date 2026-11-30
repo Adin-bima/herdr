@@ -280,6 +280,7 @@ impl HeadlessServer {
                 | Method::WorkspaceMove(_)
                 | Method::WorkspaceMoveBlock(_)
                 | Method::WorkspaceRename(_)
+                | Method::WorkspaceSetParent(_)
                 | Method::WorktreeCreate(_)
                 | Method::WorktreeCreateChild(_)
                 | Method::WorktreeOpen(_)

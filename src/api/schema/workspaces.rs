@@ -37,6 +37,15 @@ pub struct WorkspaceCreateChildParams {
     pub parent_workspace_id: String,
 }
 
+/// Sets or clears the workspace that spawned `workspace_id`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct WorkspaceSetParentParams {
+    pub workspace_id: String,
+    /// New parent. Omit to clear the parent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_workspace_id: Option<String>,
+}
+
 cli_params! {
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
     pub struct WorkspaceCloseParams => WorkspaceCloseProjection {

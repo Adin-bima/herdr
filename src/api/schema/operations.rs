@@ -166,6 +166,7 @@ mod tests {
             "workspace.close",
             "worktree.create",
             "worktree.create_child",
+            "workspace.set_parent",
             "worktree.open",
             "worktree.remove",
             "tab.create",

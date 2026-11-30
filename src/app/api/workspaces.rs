@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use crate::api::schema::{
     EventData, EventEnvelope, EventKind, ResponseResult, WorkspaceCloseParams,
     WorkspaceCreateParams, WorkspaceMoveBlockParams, WorkspaceMoveParams, WorkspaceRenameParams,
-    WorkspaceReportMetadataParams, WorkspaceTarget,
+    WorkspaceReportMetadataParams, WorkspaceSetParentParams, WorkspaceTarget,
 };
 use crate::app::App;
 
@@ -144,6 +144,75 @@ impl App {
                 workspace: self.workspace_info(index),
             },
         )
+    }
+
+    pub(super) fn handle_workspace_set_parent(
+        &mut self,
+        id: String,
+        params: WorkspaceSetParentParams,
+    ) -> String {
+        let Some(index) = self.parse_workspace_id(&params.workspace_id) else {
+            return workspace_not_found(id, &params.workspace_id);
+        };
+        if self.state.workspaces.get(index).is_none() {
+            return workspace_not_found(id, &params.workspace_id);
+        }
+        let parent = match params.parent_workspace_id.as_deref() {
+            Some(requested) => {
+                let Some(parent_id) = self.resolve_parent_workspace_id(requested) else {
+                    return workspace_not_found(id, requested);
+                };
+                if self.would_create_cycle(index, &parent_id) {
+                    return encode_error(
+                        id,
+                        "parent_cycle",
+                        format!(
+                            "workspace {} cannot be its own ancestor",
+                            params.workspace_id
+                        ),
+                    );
+                }
+                Some(parent_id)
+            }
+            None => None,
+        };
+        if let Some(workspace) = self.state.workspaces.get_mut(index) {
+            workspace.parent_workspace_id = parent;
+        }
+        self.schedule_session_save();
+        self.emit_workspace_updated(index);
+
+        encode_success(
+            id,
+            ResponseResult::WorkspaceInfo {
+                workspace: self.workspace_info(index),
+            },
+        )
+    }
+
+    /// True when making `parent_id` the parent of the workspace at `child_idx`
+    /// would make the child its own ancestor. The visited set stops stale loops.
+    fn would_create_cycle(&self, child_idx: usize, parent_id: &str) -> bool {
+        let Some(child) = self.state.workspaces.get(child_idx) else {
+            return false;
+        };
+        let mut visited = std::collections::HashSet::new();
+        let mut current = Some(parent_id);
+        while let Some(id) = current {
+            if id == child.id {
+                return true;
+            }
+            if !visited.insert(id) {
+                return false;
+            }
+            current = self
+                .state
+                .workspaces
+                .iter()
+                .find(|workspace| workspace.id == id)
+                .and_then(|workspace| workspace.parent_workspace_id.as_deref());
+        }
+        false
     }
 
     pub(super) fn handle_workspace_move(
@@ -1125,6 +1194,105 @@ mod tests {
             &event.data,
             EventData::WorkspaceMetadataUpdated { workspace } if workspace.tokens.is_empty()
         )));
+    }
+
+    fn set_parent_app(n: usize) -> App {
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(
+            &Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+        app.state.workspaces = (0..n)
+            .map(|i| Workspace::test_new(&format!("ws{i}")))
+            .collect();
+        app.state.active = Some(0);
+        app.state.selected = 0;
+        app
+    }
+
+    fn set_parent(app: &mut App, child: &str, parent: Option<&str>) -> String {
+        app.handle_workspace_set_parent(
+            "req".into(),
+            WorkspaceSetParentParams {
+                workspace_id: child.into(),
+                parent_workspace_id: parent.map(str::to_owned),
+            },
+        )
+    }
+
+    fn error_code(response: &str) -> String {
+        serde_json::from_str::<ErrorResponse>(response)
+            .unwrap()
+            .error
+            .code
+    }
+
+    #[test]
+    fn set_parent_sets_and_clears_and_emits_workspace_updated() {
+        let mut app = set_parent_app(2);
+        let hub = app.event_hub.clone();
+        let (w1, w2) = (app.public_workspace_id(0), app.public_workspace_id(1));
+
+        let response = set_parent(&mut app, &w2, Some(&w1));
+        let success: SuccessResponse = serde_json::from_str(&response).unwrap();
+        assert!(matches!(
+            success.result,
+            ResponseResult::WorkspaceInfo { .. }
+        ));
+        assert_eq!(
+            app.state.workspaces[1].parent_workspace_id.as_deref(),
+            Some(app.state.workspaces[0].id.as_str())
+        );
+        assert!(hub.events_after(0).iter().any(|(_, event)| matches!(
+            &event.data,
+            EventData::WorkspaceUpdated { workspace } if workspace.workspace_id == w2
+        )));
+
+        set_parent(&mut app, &w2, None);
+        assert_eq!(app.state.workspaces[1].parent_workspace_id, None);
+    }
+
+    #[test]
+    fn set_parent_rejects_self_and_descendant_cycles() {
+        let mut app = set_parent_app(2);
+        let (w1, w2) = (app.public_workspace_id(0), app.public_workspace_id(1));
+        set_parent(&mut app, &w2, Some(&w1));
+        let before = app.state.workspaces[0].parent_workspace_id.clone();
+
+        let response = set_parent(&mut app, &w1, Some(&w2));
+        assert_eq!(error_code(&response), "parent_cycle");
+        let response = set_parent(&mut app, &w1, Some(&w1));
+        assert_eq!(error_code(&response), "parent_cycle");
+        assert_eq!(app.state.workspaces[0].parent_workspace_id, before);
+        assert_eq!(
+            app.state.workspaces[1].parent_workspace_id.as_deref(),
+            Some(app.state.workspaces[0].id.as_str())
+        );
+    }
+
+    #[test]
+    fn set_parent_unknown_parent_is_workspace_not_found() {
+        let mut app = set_parent_app(2);
+        let w2 = app.public_workspace_id(1);
+        let response = set_parent(&mut app, &w2, Some("w-missing"));
+        assert_eq!(error_code(&response), "workspace_not_found");
+        let response = set_parent(&mut app, "w-missing", None);
+        assert_eq!(error_code(&response), "workspace_not_found");
+        assert_eq!(app.state.workspaces[1].parent_workspace_id, None);
+    }
+
+    #[test]
+    fn set_parent_normalizes_display_numbers() {
+        let mut app = set_parent_app(2);
+        let response = set_parent(&mut app, "2", Some("1"));
+        assert!(serde_json::from_str::<SuccessResponse>(&response).is_ok());
+        assert_eq!(
+            app.state.workspaces[1].parent_workspace_id.as_deref(),
+            Some(app.state.workspaces[0].id.as_str())
+        );
     }
 
     #[test]

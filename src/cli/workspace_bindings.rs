@@ -6,7 +6,7 @@ use crate::api::schema::workspaces::{
     WorkspaceCloseProjection, WorkspaceCreateProjection, WorkspaceMetadataProjection,
     WorkspaceRenameProjection,
 };
-use crate::api::schema::{EmptyParams, Method, Request, WorkspaceTarget};
+use crate::api::schema::{EmptyParams, Method, Request, WorkspaceSetParentParams, WorkspaceTarget};
 
 use super::projection::{cli_projection, Field, Input, ParseError};
 use super::workspace_parent::{parent_args, ParentFlag};
@@ -132,7 +132,44 @@ fn create_arguments() -> Vec<Arg> {
     arguments
 }
 
-pub(crate) const LEAVES: [Leaf; 7] = [
+fn set_parent_arguments() -> Vec<Arg> {
+    vec![
+        Arg::new("workspace_id")
+            .value_name("WORKSPACE_ID")
+            .required(true)
+            .index(1),
+        Arg::new("parent_id")
+            .value_name("PARENT_ID")
+            .index(2)
+            .conflicts_with("none"),
+        Arg::new("none")
+            .long("none")
+            .action(clap::ArgAction::SetTrue)
+            .help("Clear the parent"),
+    ]
+}
+
+fn set_parent_method(matches: &ArgMatches) -> Result<Method, ParseError> {
+    let workspace_id = matches
+        .get_one::<String>("workspace_id")
+        .map(|value| super::normalize_workspace_id(value))
+        .ok_or_else(|| ParseError::Usage("missing WORKSPACE_ID".into()))?;
+    let parent_workspace_id = match matches.get_one::<String>("parent_id") {
+        Some(value) => Some(super::normalize_workspace_id(value)),
+        None if matches.get_flag("none") => None,
+        None => {
+            return Err(ParseError::Usage(
+                "set-parent needs PARENT_ID or --none".into(),
+            ))
+        }
+    };
+    Ok(Method::WorkspaceSetParent(WorkspaceSetParentParams {
+        workspace_id,
+        parent_workspace_id,
+    }))
+}
+
+pub(crate) const LEAVES: [Leaf; 8] = [
     Leaf {
         name: "list",
         about: "List workspaces",
@@ -180,6 +217,14 @@ pub(crate) const LEAVES: [Leaf; 7] = [
         method: |matches| {
             WorkspaceRenameProjection::from_matches(matches).map(Method::WorkspaceRename)
         },
+    },
+    Leaf {
+        name: "set-parent",
+        about: "Set or clear the workspace that spawned a workspace",
+        id: "cli:workspace:set-parent",
+        quiet: false,
+        arguments: set_parent_arguments,
+        method: set_parent_method,
     },
     Leaf {
         name: "report-metadata",
@@ -278,6 +323,26 @@ mod tests {
 
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[test]
+    fn set_parent_projection() {
+        assert_eq!(
+            serde_json::to_value(request("set-parent", &["w2", "w1"]).unwrap()).unwrap(),
+            serde_json::json!({"id":"cli:workspace:set-parent","method":"workspace.set_parent","params":{"workspace_id":"w2","parent_workspace_id":"w1"}})
+        );
+        assert_eq!(
+            serde_json::to_value(request("set-parent", &["w2", "--none"]).unwrap()).unwrap()
+                ["params"],
+            serde_json::json!({"workspace_id":"w2"})
+        );
+        assert!(
+            matches!(request("set-parent", &["w2"]), Err(ParseError::Usage(m)) if m == "set-parent needs PARENT_ID or --none")
+        );
+        assert!(matches!(
+            request("set-parent", &["w2", "w1", "--none"]),
+            Err(ParseError::Clap(_))
+        ));
     }
 
     #[test]
