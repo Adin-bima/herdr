@@ -272,6 +272,13 @@ fn session_command() -> Command {
                 .arg(required("name", "NAME"))
                 .arg(json_flag()),
         )
+        .subcommand(
+            Command::new("rename")
+                .about("Rename a stopped session")
+                .arg(required("old", "OLD"))
+                .arg(required("new", "NEW"))
+                .arg(json_flag()),
+        )
 }
 
 fn integration_command() -> Command {

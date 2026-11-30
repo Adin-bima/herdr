@@ -305,12 +305,44 @@ fn stop_socket_with_timeout(
     Ok(())
 }
 
+pub fn rename_session(old: &str, new: &str) -> Result<SessionInfo, String> {
+    if old == DEFAULT_SESSION_NAME {
+        return Err("renaming the default session is not supported".to_string());
+    }
+    if new == DEFAULT_SESSION_NAME {
+        return Err("session name default is reserved".to_string());
+    }
+    validate_name(old)?;
+    validate_name(new)?;
+    let Some(dir) = exact_session_dir(old)? else {
+        return Err(format!("session {old} does not exist"));
+    };
+    if is_running_at(&dir.join("herdr.sock")) {
+        return Err(format!("session {old} is running; stop it before renaming"));
+    }
+    let target = crate::config::config_dir().join("sessions").join(new);
+    match std::fs::symlink_metadata(&target) {
+        Ok(_) => return Err(format!("session {new} already exists")),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err.to_string()),
+    }
+    for stale in ["herdr.sock", "herdr-client.sock"] {
+        match std::fs::remove_file(dir.join(stale)) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err.to_string()),
+        }
+    }
+    std::fs::rename(&dir, &target).map_err(|err| err.to_string())?;
+    Ok(session_info(Some(new)))
+}
+
 pub fn delete_session(name: &str) -> Result<SessionInfo, String> {
     if name == DEFAULT_SESSION_NAME {
         return Err("deleting the default session is not supported".to_string());
     }
     validate_name(name)?;
-    let Some(dir) = exact_session_dir_for_delete(name)? else {
+    let Some(dir) = exact_session_dir(name)? else {
         return Ok(session_info(Some(name)));
     };
     let socket_path = dir.join("herdr.sock");
@@ -327,7 +359,7 @@ pub fn delete_session(name: &str) -> Result<SessionInfo, String> {
     }
 }
 
-fn exact_session_dir_for_delete(name: &str) -> Result<Option<PathBuf>, String> {
+fn exact_session_dir(name: &str) -> Result<Option<PathBuf>, String> {
     let sessions_dir = crate::config::config_dir().join("sessions");
     let entries = match std::fs::read_dir(&sessions_dir) {
         Ok(entries) => entries,
@@ -479,6 +511,11 @@ pub fn validate_name(name: &str) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+/// Applies a session picked interactively exactly like `--session <name>`.
+pub fn select_for_launch(name: &str) -> Result<(), String> {
+    apply_explicit_name(name)
 }
 
 fn apply_explicit_name(name: &str) -> Result<(), String> {
@@ -1158,5 +1195,94 @@ mod tests {
         assert_eq!(names, vec![DEFAULT_SESSION_NAME, "work"]);
         std::fs::remove_dir_all(&config_home).unwrap();
         std::env::remove_var("XDG_CONFIG_HOME");
+    }
+
+    fn rename_fixture(case: &str, dirs: &[&str]) -> (PathBuf, PathBuf) {
+        let config_home =
+            std::env::temp_dir().join(format!("herdr-rename-{case}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&config_home);
+        let sessions = config_home
+            .join(crate::config::app_dir_name())
+            .join("sessions");
+        for dir in dirs {
+            std::fs::create_dir_all(sessions.join(dir)).unwrap();
+        }
+        std::env::set_var("XDG_CONFIG_HOME", &config_home);
+        std::env::remove_var(SESSION_ENV_VAR);
+        clear_explicit_session_for_test();
+        (config_home, sessions)
+    }
+
+    fn rename_cleanup(config_home: &Path) {
+        std::fs::remove_dir_all(config_home).unwrap();
+        std::env::remove_var("XDG_CONFIG_HOME");
+    }
+
+    #[test]
+    fn rename_moves_stopped_session_folder() {
+        let _guard = env_lock().lock().unwrap();
+        let (home, sessions) = rename_fixture("moves", &["work"]);
+        std::fs::write(sessions.join("work").join("state.json"), "{}").unwrap();
+        let info = rename_session("work", "play").unwrap();
+        assert_eq!(info.name, "play");
+        assert!(!sessions.join("work").exists());
+        assert!(sessions.join("play").join("state.json").exists());
+        rename_cleanup(&home);
+    }
+
+    #[test]
+    fn rename_rejects_default_on_either_side() {
+        assert!(rename_session(DEFAULT_SESSION_NAME, "x")
+            .unwrap_err()
+            .contains("default"));
+        assert!(rename_session("work", DEFAULT_SESSION_NAME)
+            .unwrap_err()
+            .contains("reserved"));
+    }
+
+    #[test]
+    fn rename_rejects_existing_target_and_missing_source() {
+        let _guard = env_lock().lock().unwrap();
+        let (home, _sessions) = rename_fixture("exists", &["work", "play"]);
+        assert!(rename_session("work", "play")
+            .unwrap_err()
+            .contains("already exists"));
+        assert!(rename_session("ghost", "new")
+            .unwrap_err()
+            .contains("does not exist"));
+        rename_cleanup(&home);
+    }
+
+    #[test]
+    fn rename_rejects_invalid_names() {
+        assert!(rename_session("work", "../x").is_err());
+        assert!(rename_session("work", "has space").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rename_rejects_running_session() {
+        let _guard = env_lock().lock().unwrap();
+        let (home, sessions) = rename_fixture("running", &["live"]);
+        let socket_path = api_socket_path_for(Some("live"));
+        let _listener = std::os::unix::net::UnixListener::bind(&socket_path).unwrap();
+        assert!(rename_session("live", "other")
+            .unwrap_err()
+            .contains("is running"));
+        assert!(sessions.join("live").exists());
+        drop(_listener);
+        rename_cleanup(&home);
+    }
+
+    #[test]
+    fn rename_clears_stale_socket_files() {
+        let _guard = env_lock().lock().unwrap();
+        let (home, sessions) = rename_fixture("stale", &["work"]);
+        std::fs::write(sessions.join("work").join("herdr.sock"), "").unwrap();
+        std::fs::write(sessions.join("work").join("herdr-client.sock"), "").unwrap();
+        rename_session("work", "play").unwrap();
+        assert!(!sessions.join("play").join("herdr.sock").exists());
+        assert!(!sessions.join("play").join("herdr-client.sock").exists());
+        rename_cleanup(&home);
     }
 }
