@@ -684,15 +684,17 @@ impl HeadlessServer {
                     } else {
                         None
                     };
-                    let snapshot_message =
-                        match crate::protocol::endpoint::snapshot_message(&candidate) {
-                            Ok(message) => message,
-                            Err(err) => {
-                                warn!(client_id, err = %err, "failed to encode endpoint snapshot");
-                                broken_clients.push(client_id);
-                                continue;
-                            }
-                        };
+                    let snapshot_message = match crate::protocol::endpoint::snapshot_message_for(
+                        &candidate,
+                        client.shell_snapshot_codec,
+                    ) {
+                        Ok(message) => message,
+                        Err(err) => {
+                            warn!(client_id, err = %err, "failed to encode endpoint snapshot");
+                            broken_clients.push(client_id);
+                            continue;
+                        }
+                    };
                     let projection_framed = match projection_message
                         .as_ref()
                         .map(Self::frame_server_message)

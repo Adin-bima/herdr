@@ -39,6 +39,34 @@ fn client_shell_projection(
     (snapshot, completions)
 }
 
+#[test]
+fn shell_snapshot_carries_workspace_parents() {
+    let mut server = test_headless_server();
+    server.app.state.workspaces = vec![crate::workspace::Workspace::test_new("child")];
+    let child_id = server.app.state.workspaces[0].id.clone();
+    server.app.state.workspaces[0].parent_workspace_id = Some("wParent".into());
+    let (snapshot, _) = client_shell_projection_snapshot(&server);
+    assert_eq!(
+        snapshot
+            .workspace_parents
+            .get(&child_id)
+            .map(String::as_str),
+        Some("wParent")
+    );
+    server.app.state.workspaces[0].parent_workspace_id = None;
+    let (snapshot, _) = client_shell_projection_snapshot(&server);
+    assert!(snapshot.workspace_parents.is_empty());
+}
+
+fn client_shell_projection_snapshot(
+    server: &HeadlessServer,
+) -> (
+    protocol::ClientShellSnapshot,
+    protocol::endpoint::EndpointAgentCompletions,
+) {
+    crate::server::client_shell::snapshot_with_completions(&server.app, "boot", 1, None, None)
+}
+
 fn client_shell_snapshot(
     receiver: &std::sync::mpsc::Receiver<Vec<u8>>,
 ) -> Box<protocol::ClientShellSnapshot> {
@@ -739,6 +767,7 @@ async fn client_shell_attach_seeds_workspace() {
             endpoint_keybindings: false,
             mouse_capture: false,
             surface_active: true,
+            snapshot_codec: crate::protocol::endpoint::SnapshotCodec::V1,
             writer,
         })
     );
@@ -772,6 +801,7 @@ async fn completion_guard_endpoint_pairs_runtime_completions_with_snapshots() {
         surface_reuse: false,
         surface_delta: false,
         surface_scroll: false,
+        snapshot_codec: crate::protocol::endpoint::SnapshotCodec::V1,
         writer,
     });
     let (_, initial) = client_shell_projection(&control_rx);
@@ -831,6 +861,7 @@ async fn client_shell_endpoint_request_uses_the_selected_connection() {
             endpoint_keybindings: false,
             mouse_capture: false,
             surface_active: true,
+            snapshot_codec: crate::protocol::endpoint::SnapshotCodec::V1,
             writer,
         })
     );
@@ -950,6 +981,7 @@ async fn client_shell_pairs_agent_view_set_replacement_and_clear_with_snapshots(
             endpoint_keybindings: false,
             mouse_capture: false,
             surface_active: false,
+            snapshot_codec: crate::protocol::endpoint::SnapshotCodec::V1,
             writer,
         })
     );
@@ -1053,6 +1085,7 @@ async fn client_shell_receives_metadata_then_shell_free_pane_surface() {
             endpoint_keybindings: false,
             mouse_capture: false,
             surface_active: true,
+            snapshot_codec: crate::protocol::endpoint::SnapshotCodec::V1,
             writer,
         })
     );
@@ -1221,6 +1254,7 @@ fn connect_test_shell(
             endpoint_keybindings: false,
             mouse_capture: false,
             surface_active: true,
+            snapshot_codec: crate::protocol::endpoint::SnapshotCodec::V1,
             writer,
         })
     );
@@ -1826,6 +1860,7 @@ async fn client_shell_config_diagnostics_follow_keybinding_ownership() {
             endpoint_keybindings: false,
             mouse_capture: false,
             surface_active: true,
+            snapshot_codec: crate::protocol::endpoint::SnapshotCodec::V1,
             writer: local_writer,
         })
     );
@@ -1851,6 +1886,7 @@ async fn client_shell_config_diagnostics_follow_keybinding_ownership() {
             endpoint_keybindings: true,
             mouse_capture: false,
             surface_active: true,
+            snapshot_codec: crate::protocol::endpoint::SnapshotCodec::V1,
             writer: endpoint_writer,
         })
     );
@@ -2771,6 +2807,7 @@ async fn public_api_focus_replaces_every_client_shell_projection() {
             endpoint_keybindings: false,
             mouse_capture: false,
             surface_active: true,
+            snapshot_codec: crate::protocol::endpoint::SnapshotCodec::V1,
             writer,
         })
     );
@@ -3018,6 +3055,7 @@ async fn client_shell_streams_and_targets_popup_terminal_content() {
             endpoint_keybindings: false,
             mouse_capture: false,
             surface_active: true,
+            snapshot_codec: crate::protocol::endpoint::SnapshotCodec::V1,
             writer,
         })
     );
@@ -6565,6 +6603,7 @@ async fn client_shell_requests_host_pixels_for_an_unfocused_pixel_pane() {
             endpoint_keybindings: false,
             mouse_capture: true,
             surface_active: true,
+            snapshot_codec: crate::protocol::endpoint::SnapshotCodec::V1,
             writer,
         })
     );

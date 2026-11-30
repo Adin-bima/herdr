@@ -16,6 +16,7 @@ pub const ENDPOINT_PROTOCOL_GENERATION: u32 = 1;
 pub const ENDPOINT_HELLO_KIND: &str = "endpoint.hello.v1";
 pub const ENDPOINT_WELCOME_KIND: &str = "endpoint.welcome.v1";
 pub const SNAPSHOT_CODEC_V1: &str = "shell.snapshot.v1";
+pub const SNAPSHOT_CODEC_V2: &str = "shell.snapshot.v2";
 pub const ENDPOINT_SNAPSHOT_KIND: &str = SNAPSHOT_CODEC_V1;
 pub const SURFACE_CODEC_V1: &str = "shell.surface.v1";
 pub const INPUT_CODEC_V1: &str = "shell.input.semantic.v1";
@@ -106,11 +107,76 @@ pub struct EndpointServerWelcome {
     pub error: Option<EndpointHandshakeError>,
 }
 
+/// Snapshot codec negotiated for one client-owned shell connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SnapshotCodec {
+    #[default]
+    V1,
+    V2,
+}
+
+impl SnapshotCodec {
+    /// Picks the newest codec the client offered. V1 is the required floor.
+    pub fn negotiate(offered: &[String]) -> Self {
+        if offered.iter().any(|codec| codec == SNAPSHOT_CODEC_V2) {
+            Self::V2
+        } else {
+            Self::V1
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::V1 => SNAPSHOT_CODEC_V1,
+            Self::V2 => SNAPSHOT_CODEC_V2,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct SnapshotV2Ref<'a> {
+    #[serde(flatten)]
+    base: &'a ClientShellSnapshot,
+    workspace_parents: &'a std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+struct SnapshotV2 {
+    #[serde(flatten)]
+    base: ClientShellSnapshot,
+    #[serde(default)]
+    workspace_parents: std::collections::BTreeMap<String, String>,
+}
+
+#[cfg(test)]
 pub fn snapshot_message(snapshot: &ClientShellSnapshot) -> serde_json::Result<ServerMessage> {
+    snapshot_message_for(snapshot, SnapshotCodec::V1)
+}
+
+pub fn snapshot_message_for(
+    snapshot: &ClientShellSnapshot,
+    codec: SnapshotCodec,
+) -> serde_json::Result<ServerMessage> {
+    let data = match codec {
+        SnapshotCodec::V1 => serde_json::to_string(snapshot)?,
+        SnapshotCodec::V2 => serde_json::to_string(&SnapshotV2Ref {
+            base: snapshot,
+            workspace_parents: &snapshot.workspace_parents,
+        })?,
+    };
     Ok(ServerMessage::EndpointControl {
-        kind: ENDPOINT_SNAPSHOT_KIND.into(),
-        data: serde_json::to_string(snapshot)?,
+        kind: codec.name().into(),
+        data,
     })
+}
+
+pub fn decode_snapshot_v2(data: &str) -> serde_json::Result<ClientShellSnapshot> {
+    let SnapshotV2 {
+        mut base,
+        workspace_parents,
+    } = serde_json::from_str(data)?;
+    base.workspace_parents = workspace_parents;
+    Ok(base)
 }
 
 pub fn agent_completions_message(
@@ -156,11 +222,16 @@ impl EndpointClientHello {
 }
 
 impl EndpointServerWelcome {
+    #[cfg(test)]
     pub fn compatible(methods: Vec<String>) -> Self {
+        Self::compatible_with(methods, SnapshotCodec::V1)
+    }
+
+    pub fn compatible_with(methods: Vec<String>, snapshot_codec: SnapshotCodec) -> Self {
         Self {
             generation: ENDPOINT_PROTOCOL_GENERATION,
             server_version: crate::build_info::version(),
-            snapshot_codec: SNAPSHOT_CODEC_V1.into(),
+            snapshot_codec: snapshot_codec.name().into(),
             surface_codec: SURFACE_CODEC_V1.into(),
             input_codec: INPUT_CODEC_V1.into(),
             blob_codec: BLOB_CODEC_V1.into(),
@@ -247,6 +318,7 @@ mod tests {
             panes: Vec::new(),
             agents: Vec::new(),
             commands: Vec::new(),
+            workspace_parents: Default::default(),
         }
     }
 
@@ -304,6 +376,58 @@ mod tests {
         assert_eq!(kind, ENDPOINT_SNAPSHOT_KIND);
         let decoded: ClientShellSnapshot = serde_json::from_str(&data).unwrap();
         assert_eq!(decoded, snapshot);
+    }
+
+    #[test]
+    fn snapshot_codec_negotiation_prefers_v2_and_falls_back_to_v1() {
+        assert_eq!(
+            SnapshotCodec::negotiate(&[SNAPSHOT_CODEC_V2.into(), SNAPSHOT_CODEC_V1.into()]),
+            SnapshotCodec::V2
+        );
+        assert_eq!(
+            SnapshotCodec::negotiate(&[SNAPSHOT_CODEC_V1.into()]),
+            SnapshotCodec::V1
+        );
+        let mut h = hello();
+        h.snapshot_codecs = vec![SNAPSHOT_CODEC_V2.into(), SNAPSHOT_CODEC_V1.into()];
+        assert!(h.supports_required_codecs());
+    }
+
+    #[test]
+    fn v2_snapshot_round_trips_workspace_parents() {
+        let mut s = snapshot();
+        s.workspace_parents.insert("w2".into(), "w1".into());
+        let ServerMessage::EndpointControl { kind, data } =
+            snapshot_message_for(&s, SnapshotCodec::V2).unwrap()
+        else {
+            panic!("snapshot should use endpoint control");
+        };
+        assert_eq!(kind, SNAPSHOT_CODEC_V2);
+        assert_eq!(decode_snapshot_v2(&data).unwrap(), s);
+    }
+
+    #[test]
+    fn v1_snapshot_message_omits_workspace_parents() {
+        let mut s = snapshot();
+        s.workspace_parents.insert("w2".into(), "w1".into());
+        let ServerMessage::EndpointControl { kind, data } = snapshot_message(&s).unwrap() else {
+            panic!("snapshot should use endpoint control");
+        };
+        assert_eq!(kind, SNAPSHOT_CODEC_V1);
+        assert!(!data.contains("workspace_parents"));
+    }
+
+    #[test]
+    fn frozen_generation_two_snapshot_decodes() {
+        let s = decode_snapshot_v2(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/endpoint-snapshot-v2.json"
+        )))
+        .unwrap();
+        assert_eq!(
+            s.workspace_parents.get("w2").map(String::as_str),
+            Some("w1")
+        );
     }
 
     #[test]

@@ -58,6 +58,11 @@ pub(crate) fn decode_endpoint_control(
             .map_err(|error| format!("invalid endpoint snapshot: {error}"))?;
         return Ok(EndpointControlMessage::Snapshot(Box::new(snapshot)));
     }
+    if kind == crate::protocol::endpoint::SNAPSHOT_CODEC_V2 {
+        let snapshot = crate::protocol::endpoint::decode_snapshot_v2(data)
+            .map_err(|error| format!("invalid endpoint snapshot: {error}"))?;
+        return Ok(EndpointControlMessage::Snapshot(Box::new(snapshot)));
+    }
     if kind.starts_with("shell.snapshot.") {
         return Err(format!(
             "unsupported mandatory endpoint snapshot codec {kind:?}"
@@ -167,10 +172,27 @@ mod tests {
     #[test]
     fn unknown_snapshot_codecs_are_rejected() {
         assert_eq!(
-            decode_endpoint_control("shell.snapshot.v2", "{}")
+            decode_endpoint_control("shell.snapshot.v3", "{}")
                 .err()
                 .as_deref(),
-            Some("unsupported mandatory endpoint snapshot codec \"shell.snapshot.v2\"")
+            Some("unsupported mandatory endpoint snapshot codec \"shell.snapshot.v3\"")
+        );
+    }
+
+    #[test]
+    fn v2_snapshot_control_decodes_parents() {
+        let data = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/endpoint-snapshot-v2.json"
+        ));
+        let EndpointControlMessage::Snapshot(decoded) =
+            decode_endpoint_control(crate::protocol::endpoint::SNAPSHOT_CODEC_V2, data).unwrap()
+        else {
+            panic!("expected snapshot");
+        };
+        assert_eq!(
+            decoded.workspace_parents.get("w2").map(String::as_str),
+            Some("w1")
         );
     }
 

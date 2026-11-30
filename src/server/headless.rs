@@ -1910,6 +1910,7 @@ impl HeadlessServer {
                 surface_reuse,
                 surface_delta,
                 surface_scroll,
+                snapshot_codec,
                 writer,
             } => {
                 if self.handoff_in_progress {
@@ -1990,14 +1991,16 @@ impl HeadlessServer {
                     },
                     None => None,
                 };
-                let snapshot_message =
-                    match crate::protocol::endpoint::snapshot_message(&seed_snapshot) {
-                        Ok(message) => message,
-                        Err(err) => {
-                            warn!(client_id, err = %err, "failed to encode endpoint snapshot");
-                            return false;
-                        }
-                    };
+                let snapshot_message = match crate::protocol::endpoint::snapshot_message_for(
+                    &seed_snapshot,
+                    snapshot_codec,
+                ) {
+                    Ok(message) => message,
+                    Err(err) => {
+                        warn!(client_id, err = %err, "failed to encode endpoint snapshot");
+                        return false;
+                    }
+                };
                 let completion_message = match crate::protocol::endpoint::agent_completions_message(
                     &completion_projection,
                 ) {
@@ -2009,6 +2012,7 @@ impl HeadlessServer {
                 };
                 connection.shell_location = Some(location);
                 connection.shell_snapshot = Some(seed_snapshot);
+                connection.shell_snapshot_codec = snapshot_codec;
                 connection.shell_agent_completions = Some(completion_projection);
                 connection.shell_agent_view = agent_view;
                 self.clients.insert(client_id, connection);

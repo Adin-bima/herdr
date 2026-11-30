@@ -556,6 +556,7 @@ pub(crate) enum ServerEvent {
         surface_reuse: bool,
         surface_delta: bool,
         surface_scroll: bool,
+        snapshot_codec: crate::protocol::endpoint::SnapshotCodec,
         writer: ClientWriter,
     },
     /// A client sent an input message.
@@ -924,6 +925,7 @@ pub(crate) fn handle_client_handshake(
                     hello.surface_reuse,
                     hello.surface_delta,
                     hello.surface_scroll,
+                    crate::protocol::endpoint::SnapshotCodec::negotiate(&hello.snapshot_codecs),
                 )),
             )
         }
@@ -964,12 +966,13 @@ pub(crate) fn handle_client_handshake(
     } else {
         RenderEncoding::TerminalAnsi
     };
-    let welcome = if shell_options.is_some() {
-        let welcome = EndpointServerWelcome::compatible(
+    let welcome = if let Some(options) = shell_options.as_ref() {
+        let welcome = EndpointServerWelcome::compatible_with(
             crate::server::client_commands::supported_client_shell_method_names()
                 .iter()
                 .map(|method| (*method).to_owned())
                 .collect(),
+            options.8,
         );
         ServerMessage::EndpointControl {
             kind: ENDPOINT_WELCOME_KIND.into(),
@@ -1025,6 +1028,7 @@ pub(crate) fn handle_client_handshake(
         surface_reuse,
         surface_delta,
         surface_scroll,
+        snapshot_codec,
     )) = shell_options
     {
         ServerEvent::ClientShellConnected {
@@ -1041,6 +1045,7 @@ pub(crate) fn handle_client_handshake(
             surface_reuse,
             surface_delta,
             surface_scroll,
+            snapshot_codec,
             writer,
         }
     } else {
@@ -1606,6 +1611,18 @@ mod tests {
     }
 
     fn endpoint_hello(surface_cols: u16, surface_rows: u16) -> ClientMessage {
+        endpoint_hello_with_codecs(
+            surface_cols,
+            surface_rows,
+            vec![crate::protocol::endpoint::SNAPSHOT_CODEC_V1.into()],
+        )
+    }
+
+    fn endpoint_hello_with_codecs(
+        surface_cols: u16,
+        surface_rows: u16,
+        snapshot_codecs: Vec<String>,
+    ) -> ClientMessage {
         let hello = EndpointClientHello {
             generation: ENDPOINT_PROTOCOL_GENERATION,
             cell_width_px: 8,
@@ -1622,7 +1639,7 @@ mod tests {
             surface_reuse: false,
             surface_delta: false,
             surface_scroll: false,
-            snapshot_codecs: vec![crate::protocol::endpoint::SNAPSHOT_CODEC_V1.into()],
+            snapshot_codecs,
             surface_codecs: vec![crate::protocol::endpoint::SURFACE_CODEC_V1.into()],
             input_codecs: vec![crate::protocol::endpoint::INPUT_CODEC_V1.into()],
             blob_codecs: vec![crate::protocol::endpoint::BLOB_CODEC_V1.into()],
@@ -2323,6 +2340,52 @@ mod tests {
     }
 
     #[test]
+    fn endpoint_welcome_selects_v2_only_when_offered() {
+        use crate::protocol::endpoint::{SnapshotCodec, SNAPSHOT_CODEC_V1, SNAPSHOT_CODEC_V2};
+        for (offered, expected) in [
+            (vec![SNAPSHOT_CODEC_V1.to_owned()], SnapshotCodec::V1),
+            (
+                vec![SNAPSHOT_CODEC_V2.to_owned(), SNAPSHOT_CODEC_V1.to_owned()],
+                SnapshotCodec::V2,
+            ),
+        ] {
+            let (mut client_stream, server_stream, _path) =
+                local_stream_pair("client-shell-snapshot-codec");
+            let (server_event_tx, mut server_event_rx) = mpsc::channel(4);
+            let should_quit = Arc::new(AtomicBool::new(false));
+            let handshake_quit = should_quit.clone();
+            let handle = std::thread::spawn(move || {
+                handle_client_handshake(server_stream, 44, &server_event_tx, &handshake_quit)
+            });
+            protocol::write_message(
+                &mut client_stream,
+                &endpoint_hello_with_codecs(80, 29, offered),
+            )
+            .expect("write shell hello");
+            let welcome: ServerMessage =
+                protocol::read_message(&mut client_stream, MAX_FRAME_SIZE).expect("read welcome");
+            let welcome = endpoint_welcome(welcome);
+            assert_eq!(welcome.snapshot_codec, expected.name());
+            let Some(ServerEvent::ClientShellConnected {
+                snapshot_codec,
+                writer,
+                ..
+            }) = server_event_rx.blocking_recv()
+            else {
+                panic!("expected ClientShellConnected");
+            };
+            assert_eq!(snapshot_codec, expected);
+            drop(writer);
+            drop(client_stream);
+            should_quit.store(true, Ordering::Release);
+            handle
+                .join()
+                .expect("handshake thread join")
+                .expect("handshake thread result");
+        }
+    }
+
+    #[test]
     fn dedicated_client_shell_handshake_uses_surface_viewport() {
         let (mut client_stream, server_stream, _path) = local_stream_pair("client-shell-handshake");
         let (server_event_tx, mut server_event_rx) = mpsc::channel(4);
@@ -2358,8 +2421,10 @@ mod tests {
                 surface_reuse,
                 surface_delta,
                 surface_scroll,
+                snapshot_codec,
                 writer,
             } => {
+                assert_eq!(snapshot_codec, crate::protocol::endpoint::SnapshotCodec::V1);
                 assert!(!surface_reuse);
                 assert!(!surface_delta);
                 assert!(!surface_scroll);

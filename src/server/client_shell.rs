@@ -263,6 +263,17 @@ pub(super) fn snapshot_with_completions(
         panes,
         agents,
         commands: app.client_shell_command_manifest(),
+        workspace_parents: app
+            .state
+            .workspaces
+            .iter()
+            .filter_map(|workspace| {
+                workspace
+                    .parent_workspace_id
+                    .as_ref()
+                    .map(|parent| (workspace.id.clone(), parent.clone()))
+            })
+            .collect(),
     };
     (shell, completions)
 }
