@@ -57,7 +57,7 @@ impl ClientShellState {
             return false;
         }
         let (code, modifiers) = crate::config::normalize_key_combo((key.code, key.modifiers));
-        if code == KeyCode::Esc {
+        if code == KeyCode::Esc || super::input::is_ctrl_bracket_key(key) {
             self.space_search = None;
             self.navigate_workspace_id = self.focused_navigation_target();
             self.reveal_navigation_workspace = true;

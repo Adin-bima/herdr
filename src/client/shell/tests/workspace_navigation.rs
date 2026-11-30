@@ -1333,3 +1333,23 @@ fn unhandled_keys_stay_inside_open_search() {
     }
     assert_eq!(state.space_search.as_ref().unwrap().query.as_str(), "wave");
 }
+
+#[test]
+fn ctrl_bracket_acts_like_esc_inside_search_and_prefix_cancels_navigate() {
+    let mut state = search_state(super::space_list::SpaceListMode::List);
+    enter_navigation(&mut state);
+    preview_key(&mut state, b"/");
+    type_search(&mut state, "wave");
+    preview_key(&mut state, KITTY_CTRL_BRACKET);
+    assert!(state.space_search.is_none());
+    assert_eq!(state.mode, ClientShellMode::Navigate);
+    preview_key(&mut state, KITTY_CTRL_BRACKET);
+    assert_ne!(state.mode, ClientShellMode::Navigate);
+
+    enter_navigation(&mut state);
+    preview_key(&mut state, b"/");
+    type_search(&mut state, "wave");
+    preview_key(&mut state, &[0x02]);
+    assert!(state.space_search.is_none());
+    assert_ne!(state.mode, ClientShellMode::Navigate);
+}
