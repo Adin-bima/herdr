@@ -79,7 +79,9 @@ pub(super) fn space_entries(
                     snapshot
                         .workspaces
                         .get(entry.index)
-                        .is_some_and(|workspace| space_matches(workspace, filter))
+                        .is_some_and(|workspace| {
+                            space_matches(workspace, entry.worktree_child, filter)
+                        })
                 })
                 .collect()
         }
@@ -262,7 +264,7 @@ fn tree_entries(
         snapshot
             .workspaces
             .iter()
-            .map(|workspace| space_matches(workspace, filter))
+            .map(|workspace| space_matches(workspace, false, filter))
             .collect::<Vec<_>>()
     });
     // With a filter, show matches plus every ancestor so the path stays visible.

@@ -982,15 +982,7 @@ pub(super) fn mobile_space_section(
             let Some(workspace) = snapshot.workspaces.get(entry.index) else {
                 return Vec::new();
             };
-            let name = if entry.worktree_child && !workspace.custom_label {
-                workspace
-                    .branch
-                    .as_deref()
-                    .and_then(|branch| branch.strip_prefix("worktree/").or(Some(branch)))
-                    .unwrap_or(&workspace.label)
-            } else {
-                &workspace.label
-            };
+            let name = super::space_search::displayed_space_name(workspace, entry.worktree_child);
             let name_width =
                 usize::from(key.content_width.saturating_sub(
                     display_width(&mobile_space_prefix(entry, 0)).saturating_add(3),

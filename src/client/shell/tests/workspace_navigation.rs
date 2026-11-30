@@ -1492,3 +1492,17 @@ fn hidden_search_closes_instead_of_swallowing_keys() {
     assert!(state.mobile_layout_active());
     assert!(state.space_search.is_none());
 }
+
+#[test]
+fn search_matches_the_branch_a_worktree_child_shows() {
+    let mut projected = grouped_workspaces();
+    projected.workspaces[2].branch = Some("worktree/feature-x".into());
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(projected));
+    state.set_pane_surface(surface());
+    state.compose(100, 28).unwrap();
+    enter_navigation(&mut state);
+    preview_key(&mut state, b"/");
+    type_search(&mut state, "feature");
+    assert_eq!(sidebar_ids(&mut state), ["ws_3"]);
+}

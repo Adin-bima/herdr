@@ -13,10 +13,32 @@ impl SpaceSearch {
     }
 }
 
-/// Case-insensitive substring match on a space's label or id.
-pub(super) fn space_matches(workspace: &ClientShellWorkspace, query_lower: &str) -> bool {
+/// Name a space row shows: a worktree child without a custom label shows its
+/// branch.
+pub(super) fn displayed_space_name(workspace: &ClientShellWorkspace, worktree_child: bool) -> &str {
+    if worktree_child && !workspace.custom_label {
+        workspace
+            .branch
+            .as_deref()
+            .and_then(|branch| branch.strip_prefix("worktree/").or(Some(branch)))
+            .unwrap_or(&workspace.label)
+    } else {
+        &workspace.label
+    }
+}
+
+/// Case-insensitive substring match on a space's label, id, or the name its
+/// row shows.
+pub(super) fn space_matches(
+    workspace: &ClientShellWorkspace,
+    worktree_child: bool,
+    query_lower: &str,
+) -> bool {
     workspace.label.to_lowercase().contains(query_lower)
         || workspace.workspace_id.to_lowercase().contains(query_lower)
+        || displayed_space_name(workspace, worktree_child)
+            .to_lowercase()
+            .contains(query_lower)
 }
 
 impl ClientShellState {
