@@ -764,6 +764,7 @@ impl ClientShellState {
                 key,
                 (KeyCode::Char('/'), KeyModifiers::empty()),
             )
+            && !self.navigate_binding_claims(key)
         {
             self.open_space_search(outcome);
             return;
@@ -937,6 +938,31 @@ impl ClientShellState {
         } else if is_ctrl_bracket_key(key) {
             self.cancel_navigate(outcome);
         }
+    }
+
+    /// Whether a configured binding handles `key` in navigate mode, so the
+    /// built-in `/` search opener yields to it.
+    fn navigate_binding_claims(&self, key: &crate::input::TerminalKey) -> bool {
+        use crate::input::KeybindDispatch;
+
+        let keybinds = &self.config.keybinds.keybinds;
+        let navigate = &keybinds.navigate;
+        [
+            &navigate.workspace_up,
+            &navigate.workspace_down,
+            &navigate.pane_left,
+            &navigate.pane_down,
+            &navigate.pane_up,
+            &navigate.pane_right,
+        ]
+        .into_iter()
+        .any(|bindings| bindings.matches_direct_key(key))
+            || crate::input::resolve_non_indexed_action(keybinds, key, KeybindDispatch::Prefix)
+                .is_some()
+            || crate::input::resolve_custom_command(keybinds, key, KeybindDispatch::Prefix)
+                .is_some()
+            || crate::input::resolve_indexed_action(keybinds, key, KeybindDispatch::Prefix)
+                .is_some()
     }
 
     fn cancel_navigate(&mut self, outcome: &mut ClientShellInput) {

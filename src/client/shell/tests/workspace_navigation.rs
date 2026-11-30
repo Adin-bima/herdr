@@ -1506,3 +1506,30 @@ fn search_matches_the_branch_a_worktree_child_shows() {
     type_search(&mut state, "feature");
     assert_eq!(sidebar_ids(&mut state), ["ws_3"]);
 }
+
+#[test]
+fn configured_navigate_binding_on_slash_wins_over_search() {
+    let config: Config = toml::from_str(
+        r#"
+[keys]
+navigate_workspace_down = "/"
+"#,
+    )
+    .unwrap();
+    assert!(config
+        .keybinds()
+        .navigate
+        .workspace_down
+        .matches_direct_key(&crate::input::TerminalKey::new(
+            KeyCode::Char('/'),
+            KeyModifiers::empty()
+        )));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    state.set_snapshot(Box::new(workspaces(3)));
+    state.set_pane_surface(surface());
+    state.compose(100, 28).unwrap();
+    enter_navigation(&mut state);
+    preview_key(&mut state, b"/");
+    assert!(state.space_search.is_none());
+    assert_selected(&state, &ClientEndpointId::Local, "ws_2");
+}
