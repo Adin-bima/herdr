@@ -907,3 +907,65 @@ fn reveal_focused_workspace_accounts_for_wrapped_heights() {
     assert!(hit.bottom() <= body.bottom(), "{hit:?} inside {body:?}");
     assert_eq!(super::space_layout::uncached_builds(), 0);
 }
+
+fn activate_context_menu_item(
+    state: &mut ClientShellState,
+    action: ClientContextMenuAction,
+) -> ClientShellInput {
+    state.compose(106, 20).expect("context menu frame");
+    let index = match state.overlay.as_ref() {
+        Some(ClientShellOverlay::ContextMenu(menu)) => menu
+            .items()
+            .iter()
+            .position(|item| item.action == action)
+            .expect("menu item"),
+        _ => panic!("context menu"),
+    };
+    let row = state.hits.context_menu_rows[index].0;
+    state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: row.x + 1,
+        row: row.y,
+        modifiers: KeyModifiers::empty(),
+    })])
+}
+
+#[test]
+fn workspace_context_menu_copy_space_id_writes_clipboard_with_notice() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    state.compose(106, 20).expect("composed frame");
+    let workspace = state.hits.workspaces[0].rect;
+    state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Right),
+        column: workspace.x + 2,
+        row: workspace.y,
+        modifiers: KeyModifiers::empty(),
+    })]);
+    let outcome = activate_context_menu_item(&mut state, ClientContextMenuAction::CopySpaceId);
+    assert!(
+        matches!(&outcome.actions[..], [ClientShellAction::ClipboardWriteWithNotice { bytes, notice }]
+        if bytes == b"ws_1" && notice == "Copied ws_1")
+    );
+}
+
+#[test]
+fn pane_context_menu_copy_pane_id_writes_public_pane_id() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    state.compose(106, 20).expect("composed frame");
+    let pane = state.hits.panes[0].rect;
+    state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Right),
+        column: pane.x + 1,
+        row: pane.y,
+        modifiers: KeyModifiers::empty(),
+    })]);
+    let outcome = activate_context_menu_item(&mut state, ClientContextMenuAction::CopyPaneId);
+    assert!(
+        matches!(&outcome.actions[..], [ClientShellAction::ClipboardWriteWithNotice { bytes, notice }]
+        if bytes == b"pane_1" && notice == "Copied pane_1")
+    );
+}

@@ -7,7 +7,11 @@ impl ClientContextMenuOverlay {
         let item = |label, action| ClientContextMenuItem { label, action };
         match &self.target {
             ClientContextMenuTarget::Workspace { is_git: false, .. } => {
-                vec![item("Rename", Action::Rename), item("Close", Action::Close)]
+                vec![
+                    item("Rename", Action::Rename),
+                    item("Close", Action::Close),
+                    item("Copy space id", Action::CopySpaceId),
+                ]
             }
             ClientContextMenuTarget::Workspace {
                 is_linked_worktree: false,
@@ -18,6 +22,7 @@ impl ClientContextMenuOverlay {
                 item("Close", Action::Close),
                 item("New worktree", Action::NewWorktree),
                 item("Open worktree...", Action::OpenWorktree),
+                item("Copy space id", Action::CopySpaceId),
             ],
             ClientContextMenuTarget::Workspace {
                 is_linked_worktree: true,
@@ -26,6 +31,7 @@ impl ClientContextMenuOverlay {
                 item("Rename", Action::Rename),
                 item("Close", Action::Close),
                 item("Delete worktree checkout...", Action::RemoveWorktree),
+                item("Copy space id", Action::CopySpaceId),
             ],
             ClientContextMenuTarget::Workspace {
                 has_worktree_children: true,
@@ -44,6 +50,7 @@ impl ClientContextMenuOverlay {
                     if *collapsed { "Expand" } else { "Collapse" },
                     Action::ToggleGroup,
                 ),
+                item("Copy space id", Action::CopySpaceId),
             ],
             ClientContextMenuTarget::Tab { .. } => vec![
                 item("New tab", Action::NewTab),
@@ -75,6 +82,7 @@ impl ClientContextMenuOverlay {
                         },
                         Action::ToggleRightClickPassthrough,
                     ),
+                    item("Copy pane id", Action::CopyPaneId),
                     item("Close pane", Action::ClosePane),
                 ]);
                 items
@@ -275,8 +283,18 @@ impl ClientShellState {
                     self.persist_chrome_preferences(outcome);
                 }
             }
+            ClientContextMenuAction::CopySpaceId => self.push_clipboard_id(workspace_id, outcome),
             _ => {}
         }
+    }
+
+    fn push_clipboard_id(&mut self, id: String, outcome: &mut ClientShellInput) {
+        outcome
+            .actions
+            .push(ClientShellAction::ClipboardWriteWithNotice {
+                notice: format!("Copied {id}"),
+                bytes: id.into_bytes(),
+            });
     }
 
     fn activate_tab_context_action(
@@ -447,6 +465,7 @@ impl ClientShellState {
                 }),
                 outcome,
             ),
+            ClientContextMenuAction::CopyPaneId => self.push_clipboard_id(pane_id, outcome),
             ClientContextMenuAction::ClosePane => self.request_pane_close(pane_id, outcome),
             _ => {}
         }

@@ -2305,3 +2305,16 @@ fn copy_mode_repeat_during_projection_gap_stays_active() {
         );
     }
 }
+
+#[test]
+fn copy_feedback_uses_custom_notice() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    assert!(state.show_copy_feedback_message(std::time::Instant::now(), "Copied w1Z".into()));
+    assert_eq!(
+        state
+            .copy_feedback
+            .as_ref()
+            .map(|feedback| feedback.message.as_str()),
+        Some("Copied w1Z")
+    );
+}
