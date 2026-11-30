@@ -58,6 +58,70 @@ fn shell_snapshot_carries_workspace_parents() {
     assert!(snapshot.workspace_parents.is_empty());
 }
 
+/// Next snapshot frame on `receiver`, skipping the other control frames
+/// sent with it; returns its control kind and payload.
+fn next_snapshot_frame(receiver: &std::sync::mpsc::Receiver<Vec<u8>>) -> (String, String) {
+    loop {
+        let ServerMessage::EndpointControl { kind, data } = read_server_message(
+            receiver
+                .recv_timeout(Duration::from_secs(1))
+                .expect("endpoint snapshot"),
+        ) else {
+            continue;
+        };
+        if kind.starts_with("shell.snapshot.") {
+            return (kind, data);
+        }
+    }
+}
+
+#[tokio::test]
+async fn v2_shell_receives_seed_and_update_snapshots_with_parents() {
+    let mut server = test_headless_server();
+    install_shared_view_test_runtime(&mut server);
+    let parent_id = server.app.state.workspaces[0].id.clone();
+    let mut child = crate::workspace::Workspace::test_new("child");
+    child.parent_workspace_id = Some(parent_id.clone());
+    let child_id = child.id.clone();
+    server.app.state.workspaces.push(child);
+    let (control, _render) = connect_test_shell_with_codec(
+        &mut server,
+        7,
+        80,
+        23,
+        protocol::endpoint::SnapshotCodec::V2,
+    );
+
+    let (kind, data) = next_snapshot_frame(&control);
+    assert_eq!(kind, protocol::endpoint::SNAPSHOT_CODEC_V2);
+    let seed = protocol::endpoint::decode_snapshot_v2(&data).expect("decode seed");
+    assert_eq!(
+        seed.workspace_parents.get(&child_id).map(String::as_str),
+        Some(parent_id.as_str())
+    );
+
+    let mut sibling = crate::workspace::Workspace::test_new("sibling");
+    sibling.parent_workspace_id = Some(child_id.clone());
+    let sibling_id = sibling.id.clone();
+    server.app.state.workspaces.push(sibling);
+    server.render_and_stream();
+    let (kind, data) = next_snapshot_frame(&control);
+    assert_eq!(kind, protocol::endpoint::SNAPSHOT_CODEC_V2);
+    let update = protocol::endpoint::decode_snapshot_v2(&data).expect("decode update");
+    assert!(update.revision > seed.revision);
+    assert_eq!(
+        update
+            .workspace_parents
+            .get(&sibling_id)
+            .map(String::as_str),
+        Some(child_id.as_str())
+    );
+    assert_eq!(
+        update.workspace_parents.get(&child_id).map(String::as_str),
+        Some(parent_id.as_str())
+    );
+}
+
 fn client_shell_projection_snapshot(
     server: &HeadlessServer,
 ) -> (
@@ -1238,6 +1302,25 @@ fn connect_test_shell(
     std::sync::mpsc::Receiver<Vec<u8>>,
     std::sync::mpsc::Receiver<Vec<u8>>,
 ) {
+    connect_test_shell_with_codec(
+        server,
+        client_id,
+        surface_cols,
+        surface_rows,
+        crate::protocol::endpoint::SnapshotCodec::V1,
+    )
+}
+
+fn connect_test_shell_with_codec(
+    server: &mut HeadlessServer,
+    client_id: u64,
+    surface_cols: u16,
+    surface_rows: u16,
+    snapshot_codec: crate::protocol::endpoint::SnapshotCodec,
+) -> (
+    std::sync::mpsc::Receiver<Vec<u8>>,
+    std::sync::mpsc::Receiver<Vec<u8>>,
+) {
     let (writer, control, render) = test_client_writer();
     assert!(
         server.handle_server_event(ServerEvent::ClientShellConnected {
@@ -1254,7 +1337,7 @@ fn connect_test_shell(
             endpoint_keybindings: false,
             mouse_capture: false,
             surface_active: true,
-            snapshot_codec: crate::protocol::endpoint::SnapshotCodec::V1,
+            snapshot_codec,
             writer,
         })
     );
