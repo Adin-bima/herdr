@@ -270,6 +270,8 @@ pub struct SessionConfig {
     pub resume_agents_on_restore: bool,
     /// Milliseconds between automatic agent restores. Zero disables spacing.
     pub startup_per_agent_delay_ms: u32,
+    /// Open the session picker when plain `herdr` starts on a terminal. Default: true.
+    pub launch_picker: bool,
 }
 
 impl Default for SessionConfig {
@@ -277,6 +279,7 @@ impl Default for SessionConfig {
         Self {
             resume_agents_on_restore: true,
             startup_per_agent_delay_ms: 100,
+            launch_picker: true,
         }
     }
 }
@@ -1347,6 +1350,13 @@ impl Default for AdvancedConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launch_picker_defaults_on_and_parses() {
+        assert!(Config::default().session.launch_picker);
+        let c: Config = toml::from_str("[session]\nlaunch_picker = false\n").unwrap();
+        assert!(!c.session.launch_picker);
+    }
 
     #[test]
     fn update_config_defaults_and_parses() {

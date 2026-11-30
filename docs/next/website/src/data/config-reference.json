@@ -1453,6 +1453,12 @@
           "type": "integer",
           "default": "100",
           "description": "Milliseconds between automatic agent restores after a server restart. The first agent starts without this delay; 0 disables spacing. Does not delay manual launches or explicit terminal attaches. Restart the server to apply."
+        },
+        {
+          "key": "session.launch_picker",
+          "type": "boolean",
+          "default": "true",
+          "description": "Open the session picker when plain `herdr` starts on a terminal."
         }
       ]
     },

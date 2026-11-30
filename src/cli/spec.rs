@@ -19,6 +19,7 @@ pub(super) fn command() -> Command {
                 .value_parser(["local", "server"])
                 .help("Choose local or server keybindings for remote attach"),
         )
+        .arg(flag("no-picker").help("Skip the session picker and attach directly"))
         .arg(flag("handoff").help("Opt into live handoff for update or remote attach"))
         .arg(flag("default-config").help("Print default configuration and exit"))
         .arg(flag("skill").help("Print the agent skill file and exit"))
@@ -272,6 +273,13 @@ fn session_command() -> Command {
                 .arg(required("name", "NAME"))
                 .arg(json_flag()),
         )
+        .subcommand(
+            Command::new("rename")
+                .about("Rename a stopped session")
+                .arg(required("old", "OLD"))
+                .arg(required("new", "NEW"))
+                .arg(json_flag()),
+        )
 }
 
 fn integration_command() -> Command {
@@ -376,6 +384,11 @@ mod tests {
     fn has_option(cmd: &Command, option: &str) -> bool {
         cmd.get_arguments()
             .any(|arg| arg.get_long() == Some(option))
+    }
+
+    #[test]
+    fn top_level_accepts_no_picker_flag() {
+        assert!(has_option(&super::command(), "no-picker"));
     }
 
     fn option_arg<'a>(cmd: &'a Command, option: &str) -> &'a Arg {

@@ -457,6 +457,7 @@ fn run_session_command(args: &[String]) -> std::io::Result<i32> {
         "attach" => session_attach_help(&args[1..]),
         "stop" => session_stop(&args[1..]),
         "delete" => session_delete(&args[1..]),
+        "rename" => session_rename(&args[1..]),
         "help" | "--help" | "-h" => {
             print_session_help();
             Ok(0)
@@ -551,6 +552,32 @@ fn session_delete(args: &[String]) -> std::io::Result<i32> {
         }
         Err(message) => {
             print_session_error("session_delete_failed", &message);
+            Ok(1)
+        }
+    }
+}
+
+fn session_rename(args: &[String]) -> std::io::Result<i32> {
+    let (old, new, json) = match parse_session_rename_args(args) {
+        Ok(parsed) => parsed,
+        Err(code) => return Ok(code),
+    };
+
+    match crate::session::rename_session(&old, &new) {
+        Ok(session) => {
+            if json {
+                _print_json(&serde_json::json!({
+                    "renamed": true,
+                    "from": old,
+                    "session": session,
+                }));
+            } else {
+                println!("renamed session {old} to {new}");
+            }
+            Ok(0)
+        }
+        Err(message) => {
+            print_session_error("session_rename_failed", &message);
             Ok(1)
         }
     }
@@ -947,6 +974,30 @@ fn parse_session_name_and_json(args: &[String], usage: &str) -> Result<(String, 
     Ok((name, json))
 }
 
+fn parse_session_rename_args(args: &[String]) -> Result<(String, String, bool), i32> {
+    const USAGE: &str = "usage: herdr session rename <old> <new> [--json]";
+    let mut names: Vec<String> = Vec::new();
+    let mut json = false;
+    let mut options_ended = false;
+    for arg in args {
+        if !options_ended && arg == "--" {
+            options_ended = true;
+        } else if !options_ended && arg == "--json" {
+            json = true;
+        } else if names.len() < 2 {
+            names.push(arg.clone());
+        } else {
+            eprintln!("{USAGE}");
+            return Err(2);
+        }
+    }
+    let [old, new] = <[String; 2]>::try_from(names).map_err(|_| {
+        eprintln!("{USAGE}");
+        2
+    })?;
+    Ok((old, new, json))
+}
+
 fn print_session_table(sessions: &[crate::session::SessionInfo]) {
     println!("{:<20} {:<8} {:<48} socket", "name", "status", "directory");
     for session in sessions {
@@ -1004,6 +1055,7 @@ fn print_session_help() {
     eprintln!("  herdr session attach <name>");
     eprintln!("  herdr session stop <name> [--json]");
     eprintln!("  herdr session delete <name> [--json]");
+    eprintln!("  herdr session rename <old> <new> [--json]");
     eprintln!("  use 'default' as <name> to target the default session for stop");
 }
 
@@ -1013,6 +1065,28 @@ fn _print_json<T: Serialize>(value: &T) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn session_rename_parser_accepts_json_and_terminator() {
+        let s = |items: &[&str]| items.iter().map(|i| i.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            super::parse_session_rename_args(&s(&["a", "b"])).unwrap(),
+            ("a".into(), "b".into(), false)
+        );
+        assert!(
+            super::parse_session_rename_args(&s(&["--json", "a", "b"]))
+                .unwrap()
+                .2
+        );
+        assert_eq!(
+            super::parse_session_rename_args(&s(&["--", "-a", "b"]))
+                .unwrap()
+                .0,
+            "-a"
+        );
+        assert!(super::parse_session_rename_args(&s(&["a"])).is_err());
+        assert!(super::parse_session_rename_args(&s(&["a", "b", "c"])).is_err());
+    }
+
     #[test]
     fn parses_channel_set_argument() {
         assert_eq!(
