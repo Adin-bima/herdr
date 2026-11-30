@@ -101,6 +101,7 @@ pub(super) struct ShellHitMap {
     pub(super) agent_max_scroll: usize,
     pub(super) agent_sort_toggle: Rect,
     pub(super) space_mode_toggle: Rect,
+    pub(super) space_search: Rect,
     pub(super) sidebar_divider: Rect,
     pub(super) sidebar_section_divider: Rect,
     pub(super) sidebar_toggle: Rect,
@@ -880,6 +881,7 @@ pub(crate) struct ClientShellState {
     pub(super) agent_panel_sort_manual: bool,
     pub(super) space_list_mode: super::space_list::SpaceListMode,
     pub(super) space_list_mode_manual: bool,
+    pub(super) space_search: Option<super::space_search::SpaceSearch>,
     pub(super) last_sidebar_divider_click: Option<std::time::Instant>,
     pub(super) chrome_drag: Option<ClientChromeDrag>,
     pub(super) workspace_press: Option<ClientWorkspacePress>,
@@ -1002,7 +1004,6 @@ pub(super) struct WorkspaceEntry {
     /// `Some(collapsed)` when the entry has children in the tree.
     pub(super) tree_toggle: Option<bool>,
     /// Shown only as context for a search match.
-    #[expect(dead_code, reason = "space search renders dimmed ancestors")]
     pub(super) dimmed: bool,
 }
 
@@ -1091,6 +1092,7 @@ impl ClientShellState {
             agent_panel_sort_manual: preferences.agent_panel_sort.is_some(),
             space_list_mode: preferences.space_list_mode.unwrap_or_default(),
             space_list_mode_manual: preferences.space_list_mode.is_some(),
+            space_search: None,
             last_sidebar_divider_click: None,
             chrome_drag: None,
             workspace_press: None,
@@ -1229,6 +1231,7 @@ impl ClientShellState {
         snapshot: &ClientShellSnapshot,
     ) -> Vec<WorkspaceEntry> {
         let empty_collapsed_groups = HashSet::new();
+        let filter = self.space_filter();
         let collapsed_groups = if self.mobile_layout_active() {
             &empty_collapsed_groups
         } else {
@@ -1237,7 +1240,8 @@ impl ClientShellState {
         };
         super::space_list::space_entries(
             snapshot,
-            &super::space_list::SpaceListView::new(self.space_list_mode, collapsed_groups),
+            &super::space_list::SpaceListView::new(self.space_list_mode, collapsed_groups)
+                .with_filter(filter.as_deref()),
         )
     }
 

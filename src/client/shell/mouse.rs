@@ -2023,6 +2023,10 @@ impl ClientShellState {
                     }
                     return;
                 }
+                if super::contains(self.hits.space_search, point) {
+                    self.open_space_search(outcome);
+                    return;
+                }
                 if super::contains(self.hits.space_mode_toggle, point) {
                     self.toggle_space_list_mode(outcome);
                     return;

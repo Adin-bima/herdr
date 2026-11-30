@@ -22,7 +22,9 @@ impl ClientShellState {
             crate::input::KeybindMatch::Action(crate::input::KeybindAction::ToggleSpaceTree) => {
                 self.toggle_space_list_mode(outcome);
             }
-            crate::input::KeybindMatch::Action(crate::input::KeybindAction::SearchSpaces) => {}
+            crate::input::KeybindMatch::Action(crate::input::KeybindAction::SearchSpaces) => {
+                self.open_space_search(outcome);
+            }
             crate::input::KeybindMatch::Action(action) => {
                 if self.workspace_preview_action_blocked()
                     && matches!(
@@ -157,6 +159,7 @@ impl ClientShellState {
                     self.mobile_switcher_scroll = 0;
                     self.reveal_mobile_workspace = false;
                     self.mode = ClientShellMode::Navigate;
+                    self.space_search = None;
                     self.navigate_workspace_id = self.focused_navigation_target();
                     self.reveal_navigation_workspace = true;
                     outcome.repaint = true;

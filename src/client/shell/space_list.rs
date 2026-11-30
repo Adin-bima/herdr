@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
+use super::space_search::space_matches;
 use super::state::WorkspaceEntry;
 use crate::api::schema::AgentStatus;
 use crate::protocol::ClientShellSnapshot;
@@ -41,7 +42,6 @@ pub(super) struct SpaceListView<'a> {
     pub(super) mode: SpaceListMode,
     pub(super) collapsed_groups: &'a HashSet<String>,
     /// Lowercased search text; `None` shows every row.
-    #[expect(dead_code, reason = "space search sets and reads the filter")]
     pub(super) filter: Option<&'a str>,
 }
 
@@ -53,15 +53,37 @@ impl<'a> SpaceListView<'a> {
             filter: None,
         }
     }
+
+    pub(super) fn with_filter(mut self, filter: Option<&'a str>) -> Self {
+        self.filter = filter;
+        self
+    }
 }
+
+/// While a filter is active, collapsed groups open so every match is reachable.
+static NO_COLLAPSED_GROUPS: std::sync::LazyLock<HashSet<String>> =
+    std::sync::LazyLock::new(HashSet::new);
 
 pub(super) fn space_entries(
     snapshot: &ClientShellSnapshot,
     view: &SpaceListView<'_>,
 ) -> Vec<WorkspaceEntry> {
-    match view.mode {
-        SpaceListMode::List => super::render::workspace_entries(snapshot, view.collapsed_groups),
-        SpaceListMode::Tree => tree_entries(snapshot, view.collapsed_groups),
+    match (view.mode, view.filter) {
+        (SpaceListMode::List, None) => {
+            super::render::workspace_entries(snapshot, view.collapsed_groups)
+        }
+        (SpaceListMode::List, Some(filter)) => {
+            super::render::workspace_entries(snapshot, &NO_COLLAPSED_GROUPS)
+                .into_iter()
+                .filter(|entry| {
+                    snapshot
+                        .workspaces
+                        .get(entry.index)
+                        .is_some_and(|workspace| space_matches(workspace, filter))
+                })
+                .collect()
+        }
+        (SpaceListMode::Tree, filter) => tree_entries(snapshot, view.collapsed_groups, filter),
     }
 }
 
@@ -81,7 +103,11 @@ pub(super) fn displayed_space_status(
         SpaceListMode::List => super::render::sidebar::displayed_workspace_status(
             snapshot,
             workspace,
-            view.collapsed_groups,
+            if view.filter.is_some() {
+                &NO_COLLAPSED_GROUPS
+            } else {
+                view.collapsed_groups
+            },
         ),
         SpaceListMode::Tree if entry.tree_toggle == Some(true) => {
             let children = TreeLinks::new(snapshot).children;
@@ -130,6 +156,7 @@ pub(super) fn tree_prefix(entry: &WorkspaceEntry, row_index: usize) -> String {
 struct TreeLinks {
     /// Children of each snapshot index, in creation order.
     children: Vec<Vec<usize>>,
+    parent: Vec<Option<usize>>,
     is_root: Vec<bool>,
 }
 
@@ -143,6 +170,7 @@ impl TreeLinks {
             .map(|(index, workspace)| (workspace.workspace_id.as_str(), index))
             .collect::<HashMap<_, _>>();
         let mut children = vec![Vec::new(); count];
+        let mut parents = vec![None; count];
         let mut is_root = vec![true; count];
         for (index, workspace) in snapshot.workspaces.iter().enumerate() {
             let parent = snapshot
@@ -152,6 +180,7 @@ impl TreeLinks {
                 .filter(|parent| *parent != index);
             if let Some(parent) = parent {
                 children[parent].push(index);
+                parents[index] = Some(parent);
                 is_root[index] = false;
             }
         }
@@ -161,13 +190,18 @@ impl TreeLinks {
                     .map_or((1, 0), |number| (0, number))
             });
         }
-        Self { children, is_root }
+        Self {
+            children,
+            parent: parents,
+            is_root,
+        }
     }
 }
 
 fn tree_entries(
     snapshot: &ClientShellSnapshot,
     collapsed_groups: &HashSet<String>,
+    filter: Option<&str>,
 ) -> Vec<WorkspaceEntry> {
     struct Frame {
         index: usize,
@@ -179,6 +213,26 @@ fn tree_entries(
 
     let links = TreeLinks::new(snapshot);
     let count = snapshot.workspaces.len();
+    let matches = filter.map(|filter| {
+        snapshot
+            .workspaces
+            .iter()
+            .map(|workspace| space_matches(workspace, filter))
+            .collect::<Vec<_>>()
+    });
+    // With a filter, show matches plus every ancestor so the path stays visible.
+    let keep = matches.as_ref().map(|matches| {
+        let mut keep = matches.clone();
+        for index in (0..count).filter(|index| matches[*index]) {
+            let mut node = links.parent[index];
+            while let Some(ancestor) = node.filter(|ancestor| !keep[*ancestor]) {
+                keep[ancestor] = true;
+                node = links.parent[ancestor];
+            }
+        }
+        keep
+    });
+    let kept = |index: usize| keep.as_ref().is_none_or(|keep| keep[index]);
     let mut visited = vec![false; count];
     let mut entries = Vec::with_capacity(count);
     // Regular roots first; then any workspace left unreached sits on a stale
@@ -186,6 +240,7 @@ fn tree_entries(
     let roots = (0..count)
         .filter(|index| links.is_root[*index])
         .chain(0..count)
+        .filter(|index| kept(*index))
         .collect::<Vec<_>>();
     for root in roots {
         if visited[root] {
@@ -206,11 +261,12 @@ fn tree_entries(
             let children = links.children[frame.index]
                 .iter()
                 .copied()
-                .filter(|child| !visited[*child])
+                .filter(|child| !visited[*child] && kept(*child))
                 .collect::<Vec<_>>();
-            let collapsed = collapsed_groups.contains(&tree_collapse_key(
-                &snapshot.workspaces[frame.index].workspace_id,
-            ));
+            let collapsed = filter.is_none()
+                && collapsed_groups.contains(&tree_collapse_key(
+                    &snapshot.workspaces[frame.index].workspace_id,
+                ));
             if !frame.hidden {
                 entries.push(WorkspaceEntry {
                     index: frame.index,
@@ -220,7 +276,9 @@ fn tree_entries(
                     guides: frame.guides,
                     worktree_child: false,
                     tree_toggle: (!children.is_empty()).then_some(collapsed),
-                    dimmed: false,
+                    dimmed: matches
+                        .as_ref()
+                        .is_some_and(|matches| !matches[frame.index]),
                 });
             }
             let child_guides = if frame.depth > 0 && !frame.last_child {
@@ -283,6 +341,54 @@ mod tests {
             .iter()
             .map(|entry| snapshot.workspaces[entry.index].workspace_id.clone())
             .collect()
+    }
+
+    fn filtered(
+        snapshot: &ClientShellSnapshot,
+        mode: SpaceListMode,
+        collapsed: &HashSet<String>,
+        filter: &str,
+    ) -> Vec<WorkspaceEntry> {
+        space_entries(
+            snapshot,
+            &SpaceListView::new(mode, collapsed).with_filter(Some(filter)),
+        )
+    }
+
+    #[test]
+    fn filter_list_mode_hides_non_matching_rows_by_label_or_id() {
+        let mut snapshot = tree_snapshot(&[1, 2, 3], &[]);
+        snapshot.workspaces[2].label = "orch-wave".into();
+        let collapsed = HashSet::new();
+        let by_id = filtered(&snapshot, SpaceListMode::List, &collapsed, "w2");
+        assert_eq!(ids(&snapshot, &by_id), ["w2"]);
+        let by_label = filtered(&snapshot, SpaceListMode::List, &collapsed, "orch");
+        assert_eq!(ids(&snapshot, &by_label), ["w3"]);
+        assert!(by_label.iter().all(|entry| !entry.dimmed));
+        let none = filtered(&snapshot, SpaceListMode::List, &collapsed, "zzz");
+        assert!(none.is_empty());
+    }
+
+    #[test]
+    fn filter_tree_mode_keeps_dimmed_ancestors_and_forces_collapsed_open() {
+        let snapshot = tree_snapshot(&[1, 2, 3, 4, 5], &[(2, 1), (3, 2), (5, 1)]);
+        let collapsed = HashSet::from([tree_collapse_key("w1"), tree_collapse_key("w2")]);
+        let entries = filtered(&snapshot, SpaceListMode::Tree, &collapsed, "space-3");
+        assert_eq!(ids(&snapshot, &entries), ["w1", "w2", "w3"]);
+        assert_eq!(
+            entries.iter().map(|entry| entry.dimmed).collect::<Vec<_>>(),
+            [true, true, false]
+        );
+        assert_eq!(entries[0].tree_toggle, Some(false));
+        assert_eq!(entries[1].tree_toggle, Some(false));
+        assert!(entries[1].last_child, "w5 is filtered out, so w2 is last");
+        let both = filtered(&snapshot, SpaceListMode::Tree, &collapsed, "space-5");
+        assert_eq!(ids(&snapshot, &both), ["w1", "w5"]);
+        assert_eq!(
+            tree(&snapshot, &collapsed).len(),
+            2,
+            "collapse still applies without a filter"
+        );
     }
 
     #[test]

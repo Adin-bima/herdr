@@ -3020,3 +3020,44 @@ fn navigator_foreign_workspace_heading_keeps_the_workspace_target() {
         }] if activated == &endpoint_id && workspace_id == "ws_1"
     ));
 }
+
+#[test]
+fn search_filters_every_visible_endpoint_section() {
+    let (mut state, remote) = state_with_remote();
+    state.compose(100, 28).unwrap();
+    assert_eq!(state.hits.workspaces.len(), 2);
+    let mut outcome = ClientShellInput::default();
+    state.open_space_search(&mut outcome);
+    for byte in "remote".bytes() {
+        state.handle_input_bytes(&[byte]);
+    }
+    state.compose(100, 28).unwrap();
+    let ids = state
+        .hits
+        .workspaces
+        .iter()
+        .map(|hit| hit.endpoint_id.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(ids, std::slice::from_ref(&remote));
+    assert_eq!(state.hits.machines.len(), 2);
+    assert_eq!(
+        state.navigate_workspace_id,
+        state.navigation_target(&remote, "ws_1")
+    );
+    for byte in "zzz".bytes() {
+        state.handle_input_bytes(&[byte]);
+    }
+    let frame = state.compose(100, 28).unwrap();
+    assert!(state.hits.workspaces.is_empty());
+    let text = frame
+        .cells
+        .chunks(frame.width as usize)
+        .map(|row| {
+            row.iter()
+                .map(|cell| cell.symbol.as_str())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(text.contains("no match"), "{text}");
+}

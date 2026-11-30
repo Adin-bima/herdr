@@ -200,47 +200,139 @@ pub(crate) fn render_collapsed_sidebar(
     );
 }
 
-/// Right-aligned `▾ list` / `▾ tree` indicator on the space list header row.
-pub(in crate::client::shell) fn render_space_mode_toggle(
+/// Header row of the space list: `title` on the left, then (when they fit
+/// without touching the title or each other) the `▾ list` / `▾ tree` toggle
+/// at the right edge and the `/` search affordance just left of it.
+pub(in crate::client::shell) fn render_space_header(
     buffer: &mut Buffer,
     workspace_area: Rect,
+    title: &str,
     mode: super::space_list::SpaceListMode,
+    search_open: bool,
     config: &ClientShellConfig,
     hits: &mut ShellHitMap,
 ) {
-    let label = mode.label();
-    let width = (2 + display_width(label)).min(workspace_area.width.saturating_sub(1));
-    let rect = Rect::new(
-        workspace_area.right().saturating_sub(1 + width),
+    let palette = &config.palette;
+    hits.space_mode_toggle = Rect::default();
+    hits.space_search = Rect::default();
+    put_text(
+        buffer,
+        workspace_area.x,
         workspace_area.y,
-        width,
-        1,
+        workspace_area.width,
+        title,
+        Style::default()
+            .fg(palette.overlay0)
+            .add_modifier(Modifier::BOLD),
     );
-    if rect.is_empty() {
-        hits.space_mode_toggle = Rect::default();
+    // First column the pieces after the title may use, one cell clear of it.
+    let free_from = workspace_area
+        .x
+        .saturating_add(display_width(title))
+        .saturating_add(1);
+    let mut free_to = workspace_area.right().saturating_sub(1);
+
+    let label = mode.label();
+    let toggle_width = 2 + display_width(label);
+    if free_to.saturating_sub(free_from) >= toggle_width {
+        let rect = Rect::new(free_to - toggle_width, workspace_area.y, toggle_width, 1);
+        put_text(
+            buffer,
+            rect.x,
+            rect.y,
+            2,
+            "▾ ",
+            Style::default().fg(palette.accent),
+        );
+        put_text(
+            buffer,
+            rect.x + 2,
+            rect.y,
+            rect.width - 2,
+            label,
+            Style::default().fg(palette.overlay0),
+        );
+        if config.mouse_capture {
+            hits.space_mode_toggle = rect;
+        }
+        free_to = rect.x.saturating_sub(1);
+    }
+    if free_to.saturating_sub(free_from) >= 1 {
+        let rect = Rect::new(free_to - 1, workspace_area.y, 1, 1);
+        put_text(
+            buffer,
+            rect.x,
+            rect.y,
+            1,
+            "/",
+            Style::default().fg(if search_open {
+                palette.accent
+            } else {
+                palette.overlay0
+            }),
+        );
+        if config.mouse_capture {
+            hits.space_search = rect;
+        }
+    }
+}
+
+/// Query row under the header while search is open: `/ text`, with the cursor
+/// cell highlighted.
+pub(in crate::client::shell) fn render_space_search_row(
+    buffer: &mut Buffer,
+    workspace_area: Rect,
+    search: &super::space_search::SpaceSearch,
+    palette: &Palette,
+) {
+    if workspace_area.height < WORKSPACE_HEADER_ROWS || workspace_area.width < 3 {
         return;
     }
+    let y = workspace_area.y + 1;
     put_text(
         buffer,
-        rect.x,
-        rect.y,
+        workspace_area.x,
+        y,
         2,
-        "▾ ",
-        Style::default().fg(config.palette.accent),
+        " /",
+        Style::default().fg(palette.accent),
     );
+    let field = Rect::new(
+        workspace_area.x + 3,
+        y,
+        workspace_area.width.saturating_sub(4),
+        1,
+    );
+    let (text, cursor) = search.query.viewport(field.width);
     put_text(
         buffer,
-        rect.x.saturating_add(2),
-        rect.y,
-        rect.width.saturating_sub(2),
-        label,
-        Style::default().fg(config.palette.overlay0),
+        field.x,
+        y,
+        field.width,
+        text,
+        Style::default().fg(palette.text),
     );
-    hits.space_mode_toggle = if config.mouse_capture {
-        rect
-    } else {
-        Rect::default()
-    };
+    if cursor < field.width {
+        buffer[(field.x + cursor, y)].set_style(Style::default().add_modifier(Modifier::REVERSED));
+    }
+}
+
+pub(in crate::client::shell) fn render_no_match(
+    buffer: &mut Buffer,
+    body: Rect,
+    y: u16,
+    palette: &Palette,
+) {
+    if y < body.bottom() {
+        put_text(
+            buffer,
+            body.x,
+            y,
+            body.width,
+            " no match",
+            Style::default().fg(palette.overlay0),
+        );
+    }
 }
 
 pub(crate) fn render_sidebar(
@@ -262,19 +354,22 @@ pub(crate) fn render_sidebar(
         crate::ui::expanded_sidebar_sections(area, state.sidebar_section_split);
     hits.sidebar_section_divider =
         crate::ui::sidebar_section_divider_rect(area, state.sidebar_section_split);
-    put_text(
+    render_space_header(
         buffer,
-        workspace_area.x,
-        workspace_area.y,
-        workspace_area.width,
+        workspace_area,
         " spaces",
-        Style::default()
-            .fg(palette.overlay0)
-            .add_modifier(Modifier::BOLD),
+        state.space_list_mode,
+        state.space_search.is_some(),
+        config,
+        hits,
     );
-    render_space_mode_toggle(buffer, workspace_area, state.space_list_mode, config, hits);
+    if let Some(search) = state.space_search {
+        render_space_search_row(buffer, workspace_area, search, palette);
+    }
 
-    let view = SpaceListView::new(state.space_list_mode, state.collapsed_groups);
+    let filter = state.space_search.and_then(|search| search.filter());
+    let view = SpaceListView::new(state.space_list_mode, state.collapsed_groups)
+        .with_filter(filter.as_deref());
     let entries = space_entries(snapshot, &view);
     let body = Rect::new(
         workspace_area.x,
@@ -402,6 +497,9 @@ pub(crate) fn render_sidebar(
         let track = Rect::new(body.right().saturating_sub(1), body.y, 1, body.height);
         hits.workspace_scrollbar = track;
         super::scroll::render_list_scrollbar(buffer, track, metrics, palette);
+    }
+    if filter.is_some() && entries.is_empty() {
+        render_no_match(buffer, body, body.y, palette);
     }
 
     if let Some(row) = state.workspace_drop_indicator_row.filter(|row| {
@@ -759,17 +857,23 @@ pub(in crate::client::shell) fn render_workspace_rows(
             x = x.saturating_add(3);
         }
         let highlighted = focused || dragged;
-        let workspace_style = Style::default()
-            .fg(if highlighted {
-                palette.text
-            } else {
-                palette.subtext0
-            })
-            .add_modifier(if highlighted {
-                Modifier::BOLD
-            } else {
-                Modifier::empty()
-            });
+        let workspace_style = if entry.dimmed {
+            Style::default()
+                .fg(palette.overlay0)
+                .add_modifier(Modifier::DIM)
+        } else {
+            Style::default()
+                .fg(if highlighted {
+                    palette.text
+                } else {
+                    palette.subtext0
+                })
+                .add_modifier(if highlighted {
+                    Modifier::BOLD
+                } else {
+                    Modifier::empty()
+                })
+        };
         let secondary_style = Style::default().fg(if focused {
             palette.mauve
         } else {

@@ -751,8 +751,21 @@ impl ClientShellState {
         use crate::input::{KeybindAction, KeybindDispatch, KeybindMatch};
 
         self.pending_workspace_highlight = None;
+        if self.route_space_search_key(key, outcome) {
+            return;
+        }
         if key.code == KeyCode::Esc || self.config.keybinds.matches_prefix(key) {
             self.cancel_navigate(outcome);
+            return;
+        }
+        if self.space_search.is_none()
+            && key.kind != crossterm::event::KeyEventKind::Release
+            && crate::config::terminal_key_matches_combo(
+                key,
+                (KeyCode::Char('/'), KeyModifiers::empty()),
+            )
+        {
+            self.open_space_search(outcome);
             return;
         }
 
@@ -927,6 +940,7 @@ impl ClientShellState {
     }
 
     fn cancel_navigate(&mut self, outcome: &mut ClientShellInput) {
+        self.space_search = None;
         self.mode = self.copy_or_terminal_mode();
         self.navigate_workspace_id = None;
         outcome.repaint = true;

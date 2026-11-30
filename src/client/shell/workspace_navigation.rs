@@ -100,6 +100,7 @@ impl ClientShellState {
         let mobile = self.mobile_layout_active();
         let surface_available = self.snapshot.is_some() && self.pane_surface.is_some();
         let empty_collapsed_groups = HashSet::new();
+        let filter = self.space_filter();
         let mut targets = Vec::new();
         for endpoint in &self.endpoints {
             if endpoint.status != ClientEndpointStatus::Online {
@@ -121,10 +122,12 @@ impl ClientShellState {
                 };
                 super::space_list::space_entries(
                     snapshot,
-                    &super::space_list::SpaceListView::new(self.space_list_mode, collapsed_groups),
+                    &super::space_list::SpaceListView::new(self.space_list_mode, collapsed_groups)
+                        .with_filter(filter.as_deref()),
                 )
             };
-            for entry in entries {
+            // Dimmed rows are search context only; they are not destinations.
+            for entry in entries.into_iter().filter(|entry| !entry.dimmed) {
                 targets.push(WorkspaceNavigationTarget {
                     endpoint_id: endpoint.endpoint_id.clone(),
                     workspace_id: snapshot.workspaces[entry.index].workspace_id.clone(),

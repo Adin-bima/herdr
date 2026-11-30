@@ -54,6 +54,7 @@ impl ClientShellState {
                 && self.endpoint_status(&self.active_endpoint_id)
                     == Some(ClientEndpointStatus::Online)
         });
+        let search_visible = self.mode == ClientShellMode::Navigate && !self.mobile_layout_active();
         let mut render_state = render::ShellRenderState {
             machine_diagnostics: &self.machine_diagnostics,
             endpoints: &self.endpoints,
@@ -69,6 +70,7 @@ impl ClientShellState {
             sidebar_collapsed: false,
             sidebar_section_split: self.sidebar_section_split,
             space_list_mode: self.space_list_mode,
+            space_search: self.space_search.as_ref().filter(|_| search_visible),
             tab_drag_insert_index: None,
             selected_workspace_id: self
                 .navigate_workspace_id
@@ -160,6 +162,12 @@ impl ClientShellState {
             self.reveal_mobile_workspace = true;
         }
         self.last_composed_size = Some((cols, rows));
+        if self.mode != ClientShellMode::Navigate {
+            self.space_search = None;
+        }
+        let search_visible = self.mode == ClientShellMode::Navigate
+            && !self.sidebar_collapsed
+            && !self.mobile_layout_active();
         let valid_navigation_target = self.mode == ClientShellMode::Navigate
             && self
                 .navigate_workspace_id
@@ -226,6 +234,7 @@ impl ClientShellState {
                 sidebar_collapsed: self.sidebar_collapsed,
                 sidebar_section_split: self.sidebar_section_split,
                 space_list_mode: self.space_list_mode,
+                space_search: self.space_search.as_ref().filter(|_| search_visible),
                 tab_drag_insert_index,
                 selected_workspace_id: self
                     .navigate_workspace_id

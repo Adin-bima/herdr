@@ -1,0 +1,90 @@
+use super::*;
+
+/// Open sidebar search: the query typed after `/`.
+pub(super) struct SpaceSearch {
+    pub(super) query: TextEditor,
+}
+
+impl SpaceSearch {
+    /// Lowercased query, `None` while it is empty.
+    pub(super) fn filter(&self) -> Option<String> {
+        let query = self.query.as_str();
+        (!query.is_empty()).then(|| query.to_lowercase())
+    }
+}
+
+/// Case-insensitive substring match on a space's label or id.
+pub(super) fn space_matches(workspace: &ClientShellWorkspace, query_lower: &str) -> bool {
+    workspace.label.to_lowercase().contains(query_lower)
+        || workspace.workspace_id.to_lowercase().contains(query_lower)
+}
+
+impl ClientShellState {
+    /// Lowercased query, `None` when search is closed, empty or not visible.
+    pub(super) fn space_filter(&self) -> Option<String> {
+        if self.mode != ClientShellMode::Navigate
+            || self.sidebar_collapsed
+            || self.mobile_layout_active()
+        {
+            return None;
+        }
+        self.space_search.as_ref()?.filter()
+    }
+
+    pub(super) fn open_space_search(&mut self, outcome: &mut ClientShellInput) {
+        if self.sidebar_collapsed || self.mobile_layout_active() {
+            return;
+        }
+        if self.mode != ClientShellMode::Navigate {
+            self.pending_workspace_highlight = None;
+            self.mode = ClientShellMode::Navigate;
+            self.navigate_workspace_id = self.focused_navigation_target();
+            self.reveal_navigation_workspace = true;
+        }
+        self.space_search = Some(SpaceSearch {
+            query: TextEditor::default(),
+        });
+        outcome.repaint = true;
+    }
+
+    /// Handles a key while search is open. Returns true when the key was consumed.
+    pub(super) fn route_space_search_key(
+        &mut self,
+        key: &crate::input::TerminalKey,
+        outcome: &mut ClientShellInput,
+    ) -> bool {
+        if self.space_search.is_none() || self.config.keybinds.matches_prefix(key) {
+            return false;
+        }
+        let (code, modifiers) = crate::config::normalize_key_combo((key.code, key.modifiers));
+        if code == KeyCode::Esc {
+            self.space_search = None;
+            self.navigate_workspace_id = self.focused_navigation_target();
+            self.reveal_navigation_workspace = true;
+            outcome.repaint = true;
+            return true;
+        }
+        if code == KeyCode::Enter && modifiers.is_empty() {
+            self.space_search = None;
+            self.accept_navigate_workspace(outcome);
+            return true;
+        }
+        if modifiers.is_empty() && matches!(code, KeyCode::Up | KeyCode::Down) {
+            self.move_navigate_workspace(if code == KeyCode::Up { -1 } else { 1 });
+            outcome.repaint = true;
+            return true;
+        }
+        let Some(search) = self.space_search.as_mut() else {
+            return false;
+        };
+        let Some(content_changed) = search.query.handle_key(key) else {
+            return false;
+        };
+        if content_changed {
+            self.navigate_workspace_id = None;
+            self.move_navigate_workspace(1);
+        }
+        outcome.repaint = true;
+        true
+    }
+}

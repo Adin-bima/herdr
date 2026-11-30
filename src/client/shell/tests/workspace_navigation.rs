@@ -1075,3 +1075,243 @@ fn navigate_moves_in_tree_order() {
     preview_key(&mut state, b"\x1b[B");
     assert_selected(&state, &ClientEndpointId::Local, "ws_2");
 }
+
+fn search_state(mode: super::space_list::SpaceListMode) -> ClientShellState {
+    let mut projected = workspaces(4);
+    for (workspace, label) in projected
+        .workspaces
+        .iter_mut()
+        .zip(["root", "other", "wave-a", "wave-b"])
+    {
+        workspace.label = label.into();
+    }
+    for child in ["ws_3", "ws_4"] {
+        projected
+            .workspace_parents
+            .insert(child.into(), "ws_1".into());
+    }
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.space_list_mode = mode;
+    state.set_snapshot(Box::new(projected));
+    state.set_pane_surface(surface());
+    state.compose(100, 28).unwrap();
+    state
+}
+
+fn type_search(state: &mut ClientShellState, text: &str) {
+    for byte in text.bytes() {
+        let outcome = state.handle_input_bytes(&[byte]);
+        assert!(outcome.actions.is_empty() && outcome.requests.is_empty());
+    }
+}
+
+fn sidebar_ids(state: &mut ClientShellState) -> Vec<String> {
+    state.compose(100, 28).unwrap();
+    state
+        .hits
+        .workspaces
+        .iter()
+        .map(|hit| hit.workspace_id.clone())
+        .collect()
+}
+
+#[test]
+fn slash_in_navigate_opens_space_search_and_typing_filters() {
+    let mut state = search_state(super::space_list::SpaceListMode::List);
+    enter_navigation(&mut state);
+    assert!(state.space_search.is_none());
+    preview_key(&mut state, b"/");
+    assert!(state.space_search.is_some());
+    assert_eq!(state.mode, ClientShellMode::Navigate);
+    type_search(&mut state, "WAVE");
+    assert_eq!(state.space_search.as_ref().unwrap().query.as_str(), "WAVE");
+    assert_eq!(sidebar_ids(&mut state), ["ws_3", "ws_4"]);
+    assert_selected(&state, &ClientEndpointId::Local, "ws_3");
+    type_search(&mut state, "-b");
+    assert_eq!(sidebar_ids(&mut state), ["ws_4"]);
+    assert_selected(&state, &ClientEndpointId::Local, "ws_4");
+    let outcome = state.handle_input_bytes(&[0x7f]);
+    assert!(outcome.repaint);
+    assert_eq!(sidebar_ids(&mut state), ["ws_3", "ws_4"]);
+    assert_selected(&state, &ClientEndpointId::Local, "ws_3");
+}
+
+#[test]
+fn arrows_move_through_matches_only() {
+    let mut state = search_state(super::space_list::SpaceListMode::Tree);
+    enter_navigation(&mut state);
+    preview_key(&mut state, b"/");
+    type_search(&mut state, "wave");
+    assert_eq!(sidebar_ids(&mut state), ["ws_1", "ws_3", "ws_4"]);
+    assert_selected(&state, &ClientEndpointId::Local, "ws_3");
+    preview_key(&mut state, b"\x1b[B");
+    assert_selected(&state, &ClientEndpointId::Local, "ws_4");
+    preview_key(&mut state, b"\x1b[B");
+    assert_selected(&state, &ClientEndpointId::Local, "ws_3");
+    preview_key(&mut state, b"\x1b[A");
+    assert_selected(&state, &ClientEndpointId::Local, "ws_4");
+}
+
+#[test]
+fn enter_focuses_highlighted_match_and_closes_search() {
+    let mut state = search_state(super::space_list::SpaceListMode::Tree);
+    enter_navigation(&mut state);
+    preview_key(&mut state, b"/");
+    type_search(&mut state, "wave");
+    preview_key(&mut state, b"\x1b[B");
+    let outcome = state.handle_input_bytes(b"\r");
+    assert!(state.space_search.is_none());
+    assert!(matches!(
+        &outcome.actions[..],
+        [ClientShellAction::Endpoint { request, .. }]
+            if matches!(
+                &request.method,
+                crate::api::schema::Method::WorkspaceFocus(target)
+                    if target.workspace_id == "ws_4"
+            )
+    ));
+}
+
+#[test]
+fn esc_clears_filter_and_closes_search() {
+    let mut state = search_state(super::space_list::SpaceListMode::List);
+    enter_navigation(&mut state);
+    preview_key(&mut state, b"/");
+    type_search(&mut state, "wave");
+    assert_eq!(sidebar_ids(&mut state).len(), 2);
+    preview_key(&mut state, b"\x1b");
+    assert!(state.space_search.is_none());
+    assert_eq!(state.mode, ClientShellMode::Navigate);
+    assert_eq!(sidebar_ids(&mut state).len(), 4);
+    preview_key(&mut state, b"\x1b");
+    assert_ne!(state.mode, ClientShellMode::Navigate);
+}
+
+fn frame_rows(frame: &crate::client::frame_output::ComposedFrame) -> String {
+    frame
+        .cells
+        .chunks(frame.width as usize)
+        .map(|row| {
+            row.iter()
+                .map(|cell| cell.symbol.as_str())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn empty_result_renders_no_match_line() {
+    let mut state = search_state(super::space_list::SpaceListMode::List);
+    enter_navigation(&mut state);
+    preview_key(&mut state, b"/");
+    type_search(&mut state, "zzz");
+    let frame = state.compose(100, 28).unwrap();
+    let text = frame_rows(&frame);
+    assert_eq!(text.matches("no match").count(), 1, "{text}");
+    assert!(state.hits.workspaces.is_empty());
+    assert!(state.navigate_workspace_id.is_none());
+}
+
+#[test]
+fn search_spaces_action_enters_navigate_with_search() {
+    let mut state = search_state(super::space_list::SpaceListMode::List);
+    let mut outcome = ClientShellInput::default();
+    state.record_binding(
+        crate::input::KeybindMatch::Action(crate::input::KeybindAction::SearchSpaces),
+        &mut outcome,
+    );
+    assert_eq!(state.mode, ClientShellMode::Navigate);
+    assert_eq!(state.space_search.as_ref().unwrap().query.as_str(), "");
+    assert!(outcome.repaint);
+}
+
+#[test]
+fn header_slash_click_opens_search() {
+    let mut state = search_state(super::space_list::SpaceListMode::List);
+    let hit = state.hits.space_search;
+    assert_ne!(hit, Rect::default());
+    state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: hit.x,
+        row: hit.y,
+        modifiers: KeyModifiers::empty(),
+    })]);
+    assert_eq!(state.mode, ClientShellMode::Navigate);
+    assert!(state.space_search.is_some());
+}
+
+#[test]
+fn dimmed_ancestor_rows_render_dim() {
+    let mut state = search_state(super::space_list::SpaceListMode::Tree);
+    enter_navigation(&mut state);
+    preview_key(&mut state, b"/");
+    type_search(&mut state, "wave");
+    let frame = state.compose(100, 28).unwrap();
+    let root = state
+        .hits
+        .workspaces
+        .iter()
+        .find(|hit| hit.workspace_id == "ws_1")
+        .unwrap()
+        .rect;
+    let row =
+        &frame.cells[usize::from(root.y) * usize::from(frame.width)..][..usize::from(frame.width)];
+    let cell = row
+        .iter()
+        .find(|cell| cell.symbol == "r")
+        .expect("root label cell");
+    assert_ne!(cell.modifier & Modifier::DIM.bits(), 0);
+}
+
+#[test]
+fn header_pieces_never_overlap_at_narrow_widths() {
+    let palette_config = ClientShellConfig::from_config(&Config::default());
+    for width in 1u16..=30 {
+        let mut buffer = Buffer::empty(Rect::new(0, 0, width, 3));
+        let mut hits = ShellHitMap::default();
+        super::render::sidebar::render_space_header(
+            &mut buffer,
+            Rect::new(0, 0, width, 3),
+            " spaces",
+            super::space_list::SpaceListMode::List,
+            false,
+            &palette_config,
+            &mut hits,
+        );
+        let row = (0..width)
+            .map(|x| buffer[(x, 0)].symbol().to_string())
+            .collect::<String>();
+        let title_end = 7.min(width);
+        assert!(
+            row.starts_with(&" spaces"[..usize::from(title_end)]),
+            "{width}: {row}"
+        );
+        for hit in [hits.space_mode_toggle, hits.space_search] {
+            if hit != Rect::default() {
+                assert!(hit.x > 7 && hit.right() < width, "{width}: {row:?} {hit:?}");
+            }
+        }
+        let (toggle, search) = (hits.space_mode_toggle, hits.space_search);
+        if toggle != Rect::default() && search != Rect::default() {
+            assert!(search.right() < toggle.x, "{width}: {row:?}");
+        }
+        if width <= 8 {
+            assert_eq!(toggle, Rect::default());
+            assert_eq!(search, Rect::default());
+        }
+    }
+    let mut buffer = Buffer::empty(Rect::new(0, 0, 14, 1));
+    let mut hits = ShellHitMap::default();
+    super::render::sidebar::render_space_header(
+        &mut buffer,
+        Rect::new(0, 0, 14, 1),
+        " spaces",
+        super::space_list::SpaceListMode::List,
+        false,
+        &palette_config,
+        &mut hits,
+    );
+    assert_eq!(hits.space_mode_toggle, Rect::default());
+    assert_ne!(hits.space_search, Rect::default());
+}

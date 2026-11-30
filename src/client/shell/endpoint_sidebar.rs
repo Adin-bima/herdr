@@ -254,23 +254,19 @@ pub(super) fn render_expanded(
         crate::ui::expanded_sidebar_sections(area, state.sidebar_section_split);
     hits.sidebar_section_divider =
         crate::ui::sidebar_section_divider_rect(area, state.sidebar_section_split);
-    put_text(
-        buffer,
-        workspace_area.x,
-        workspace_area.y,
-        workspace_area.width,
-        " machines",
-        Style::default()
-            .fg(palette.overlay0)
-            .add_modifier(Modifier::BOLD),
-    );
-    super::sidebar::render_space_mode_toggle(
+    super::sidebar::render_space_header(
         buffer,
         workspace_area,
+        " machines",
         state.space_list_mode,
+        state.space_search.is_some(),
         config,
         hits,
     );
+    if let Some(search) = state.space_search {
+        super::sidebar::render_space_search_row(buffer, workspace_area, search, palette);
+    }
+    let filter = state.space_search.and_then(|search| search.filter());
 
     let empty_collapsed_groups = HashSet::new();
 
@@ -290,7 +286,8 @@ pub(super) fn render_expanded(
         if let Some(snapshot) = endpoint.snapshot.as_deref() {
             let collapsed_groups = collapsed_groups_for_endpoint(state, &endpoint.endpoint_id)
                 .unwrap_or(&empty_collapsed_groups);
-            let view = SpaceListView::new(state.space_list_mode, collapsed_groups);
+            let view = SpaceListView::new(state.space_list_mode, collapsed_groups)
+                .with_filter(filter.as_deref());
             rows.extend(
                 space_entries(snapshot, &view)
                     .into_iter()
@@ -318,7 +315,8 @@ pub(super) fn render_expanded(
                 let endpoint = &state.endpoints[*endpoint];
                 let collapsed_groups = collapsed_groups_for_endpoint(state, &endpoint.endpoint_id)
                     .unwrap_or(&empty_collapsed_groups);
-                let view = SpaceListView::new(state.space_list_mode, collapsed_groups);
+                let view = SpaceListView::new(state.space_list_mode, collapsed_groups)
+                    .with_filter(filter.as_deref());
                 endpoint
                     .snapshot
                     .as_deref()
@@ -448,7 +446,8 @@ pub(super) fn render_expanded(
                 };
                 let collapsed_groups = collapsed_groups_for_endpoint(state, &endpoint.endpoint_id)
                     .unwrap_or(&empty_collapsed_groups);
-                let view = SpaceListView::new(state.space_list_mode, collapsed_groups);
+                let view = SpaceListView::new(state.space_list_mode, collapsed_groups)
+                    .with_filter(filter.as_deref());
                 let status = displayed_space_status(snapshot, entry, &view);
                 let tokens =
                     super::sidebar::workspace_rows(workspace, status, entry, &config.spaces);
@@ -508,6 +507,9 @@ pub(super) fn render_expanded(
         let track = Rect::new(body.right().saturating_sub(1), body.y, 1, body.height);
         hits.workspace_scrollbar = track;
         super::scroll::render_list_scrollbar(buffer, track, metrics, palette);
+    }
+    if filter.is_some() && !rows.iter().any(|row| matches!(row, Row::Workspace { .. })) {
+        super::sidebar::render_no_match(buffer, body, y, palette);
     }
 
     let footer_y = workspace_area.bottom().saturating_sub(1);
