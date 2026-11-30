@@ -2185,7 +2185,7 @@ fn preserve_preview_channel_for_install(
     Ok(())
 }
 
-fn fork_update_block(fork: Option<&str>) -> Option<String> {
+pub(crate) fn fork_update_block(fork: Option<&str>) -> Option<String> {
     fork.map(|fork| {
         format!(
             "self-update is disabled for the {fork} fork build; rebuild it with `just build` and install target/release/herdr to ~/.local/bin/herdr"

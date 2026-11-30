@@ -180,6 +180,11 @@ fn channel_set(args: &[String]) -> std::io::Result<i32> {
         return Ok(2);
     };
 
+    if let Some(block) = crate::update::fork_update_block(crate::build_info::FORK_DISTRIBUTION) {
+        eprintln!("{block}");
+        return Ok(1);
+    }
+
     if let Some(reason) = channel_set_rejection(
         channel,
         crate::update::preview_channel_rejection_for_current_install(),
@@ -1036,6 +1041,13 @@ mod tests {
             None
         );
         assert_eq!(super::channel_set_rejection("preview", None), None);
+    }
+
+    #[test]
+    fn channel_set_in_fork_build_is_blocked_before_any_config_write() {
+        let block = crate::update::fork_update_block(Some("Adin-bima/herdr")).unwrap();
+        assert!(block.contains("fork build"));
+        assert!(!block.contains("herdr update"));
     }
 
     #[test]
