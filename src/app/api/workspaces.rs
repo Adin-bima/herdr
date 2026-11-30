@@ -686,6 +686,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn workspace_info_exposes_parent_workspace_id() {
+        use super::super::test_support::shutdown_test_runtimes;
+        let mut app = create_child_app().await;
+        app.state.workspaces.push(Workspace::test_new("second"));
+        let parent_id = app.public_workspace_id(0);
+        app.state.workspaces[1].parent_workspace_id = Some(parent_id.clone());
+
+        let list = app.handle_workspace_list("r".into());
+
+        let success: SuccessResponse = serde_json::from_str(&list).unwrap();
+        let ResponseResult::WorkspaceList { workspaces } = success.result else {
+            panic!("expected workspace list");
+        };
+        assert_eq!(
+            workspaces[1].parent_workspace_id.as_deref(),
+            Some(parent_id.as_str())
+        );
+        let raw: serde_json::Value = serde_json::from_str(&list).unwrap();
+        assert!(raw["result"]["workspaces"][0]
+            .get("parent_workspace_id")
+            .is_none());
+        shutdown_test_runtimes(&mut app);
+    }
+
+    #[tokio::test]
     async fn workspace_create_child_records_existing_parent() {
         use super::super::test_support::shutdown_test_runtimes;
         let mut app = create_child_app().await;

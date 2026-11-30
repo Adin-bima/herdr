@@ -1098,6 +1098,12 @@
               "minimum": 0,
               "type": "integer"
             },
+            "parent_workspace_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "tab_count": {
               "format": "uint",
               "minimum": 0,
@@ -10766,6 +10772,12 @@
               "format": "uint",
               "minimum": 0,
               "type": "integer"
+            },
+            "parent_workspace_id": {
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "tab_count": {
               "format": "uint",

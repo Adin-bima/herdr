@@ -156,10 +156,11 @@ Use `default` as the session name when you need to stop the default session expl
 
 ```bash
 herdr workspace list
-herdr workspace create [--cwd PATH] [--label TEXT] [--env KEY=VALUE] [--focus] [--no-focus]
+herdr workspace create [--cwd PATH] [--label TEXT] [--env KEY=VALUE] [--focus] [--no-focus] [--parent WORKSPACE_ID | --no-parent]
 herdr workspace get <workspace_id>
 herdr workspace focus <workspace_id>
 herdr workspace rename <workspace_id> <label>
+herdr workspace set-parent <workspace_id> (<parent_id> | --none)
 herdr workspace report-metadata <workspace_id> --source ID [--token NAME=VALUE] [--clear-token NAME] [--seq N] [--ttl-ms N]
 herdr workspace close <workspace_id> [--group]
 ```
@@ -170,13 +171,24 @@ Create a workspace without stealing focus:
 herdr workspace create --cwd ~/project --label api --no-focus
 ```
 
+Record which workspace spawned another with a parent. `workspace create` and `worktree create` accept `--parent <workspace_id>` to set it explicitly and `--no-parent` to skip it; the two flags conflict. Without either flag, a command run inside a Herdr pane of the same session sends that pane's `HERDR_WORKSPACE_ID` as the parent. Commands run outside Herdr, against another session, or against a remote machine create a workspace without a parent. An unknown or closed parent never fails the create. Against a server without the `workspace_parents` capability, the implicit parent is dropped and the workspace is created normally, while an explicit `--parent` fails with `server does not support --parent; update the herdr server`.
+
+Change or clear a parent later with `workspace set-parent`:
+
+```bash
+herdr workspace set-parent 3 1
+herdr workspace set-parent 3 --none
+```
+
+It returns `workspace_not_found` for an unknown workspace and `parent_cycle` if the parent is the workspace itself or one of its descendants.
+
 A workspace is a top-level project or work context. Creating one also creates its first tab and root pane. The JSON response exposes their IDs as `.result.workspace.workspace_id`, `.result.tab.tab_id`, and `.result.root_pane.pane_id`.
 
 ## Worktrees
 
 ```bash
 herdr worktree list [--workspace ID | --cwd PATH] [--trust-repository]
-herdr worktree create [--workspace ID | --cwd PATH] [--branch NAME] [--base REF] [--path PATH] [--label TEXT] [--focus] [--no-focus] [--trust-repository]
+herdr worktree create [--workspace ID | --cwd PATH] [--branch NAME] [--base REF] [--path PATH] [--label TEXT] [--focus] [--no-focus] [--parent WORKSPACE_ID | --no-parent] [--trust-repository]
 herdr worktree open [--workspace ID | --cwd PATH] (--path PATH | --branch NAME) [--label TEXT] [--focus] [--no-focus] [--trust-repository]
 herdr worktree remove --workspace ID [--force] [--trust-repository]
 ```

@@ -100,8 +100,8 @@ Raw socket method names use dot notation:
 | Notification | `notification.show` |
 | Client | `client.window_title.set`, `client.window_title.clear` |
 | Session | `session.snapshot` |
-| Workspace | `workspace.create`, `workspace.list`, `workspace.get`, `workspace.focus`, `workspace.rename`, `workspace.move`, `workspace.move_block`, `workspace.report_metadata`, `workspace.close` |
-| Worktree | `worktree.list`, `worktree.create`, `worktree.open`, `worktree.remove` |
+| Workspace | `workspace.create`, `workspace.create_child`, `workspace.set_parent`, `workspace.list`, `workspace.get`, `workspace.focus`, `workspace.rename`, `workspace.move`, `workspace.move_block`, `workspace.report_metadata`, `workspace.close` |
+| Worktree | `worktree.list`, `worktree.create`, `worktree.create_child`, `worktree.open`, `worktree.remove` |
 | Tab | `tab.create`, `tab.list`, `tab.get`, `tab.focus`, `tab.rename`, `tab.move`, `tab.close` |
 | Pane | `pane.split`, `pane.swap`, `pane.move`, `pane.zoom`, `pane.layout`, `pane.process_info`, `pane.neighbor`, `pane.edges`, `pane.focus_direction`, `pane.resize`, `pane.list`, `pane.current`, `pane.get`, `pane.rename`, `pane.send_text`, `pane.send_keys`, `pane.send_input`, `pane.read`, `pane.report_agent`, `pane.report_agent_session`, `pane.report_metadata`, `pane.clear_agent_authority`, `pane.release_agent`, `pane.close`, `pane.wait_for_output` |
 | Popup | `popup.close` |
@@ -114,6 +114,16 @@ Raw socket method names use dot notation:
 `agent.wait` is server-owned and event-driven. It pins the resolved pane occupant so a replacement cannot satisfy the wait. `agent.prompt` accepts an optional `wait` object with `until` and `timeout_ms`; this submits the prompt and starts the wait in one request, avoiding a race between separate calls. If the resolved agent is already `blocked`, `agent.prompt` returns `agent_blocked` without sending input or starting the wait.
 
 `workspace.move_block` atomically moves the ordered `workspace_ids` before `before_workspace_id`; omit the anchor to move the block to the end. The ids must be unique and the anchor cannot be part of the block. The response contains the authoritative ordered workspace list.
+
+Workspace records include an optional `parent_workspace_id` with the stable id of the workspace that spawned them; it is omitted for workspaces without a parent. `workspace.create_child` takes the `workspace.create` params plus a required `parent_workspace_id`, and `worktree.create_child` takes the `worktree.create` params plus the same field. The parent may be a stable id or a display number; Herdr stores the stable id. An unknown or closed parent never fails the request: the workspace is created without a parent. Servers advertise support through the `workspace_parents` capability in `ping`; check it before sending the `_child` methods, which older servers reject as unknown methods.
+
+`workspace.set_parent` takes `workspace_id` and an optional `parent_workspace_id`; omit the parent to clear it. The response is the updated `WorkspaceInfo`. It returns `workspace_not_found` when either workspace is unknown and `parent_cycle` when the parent is the workspace itself or one of its descendants.
+
+```json
+{"id":"req_4","method":"workspace.create_child","params":{"parent_workspace_id":"w1","cwd":"/home/me/project","label":"review","focus":false}}
+{"id":"req_5","method":"workspace.set_parent","params":{"workspace_id":"w2","parent_workspace_id":"w1"}}
+{"id":"req_6","method":"workspace.set_parent","params":{"workspace_id":"w2"}}
+```
 
 `session.snapshot` returns a one-time bootstrap snapshot for clients that keep
 their own local runtime cache. The response includes version/protocol metadata,
