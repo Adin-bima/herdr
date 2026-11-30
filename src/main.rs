@@ -535,7 +535,7 @@ fn main() -> io::Result<()> {
         }
     };
     let (args, no_picker) = client::session_picker::launch::take_no_picker_flag(args);
-    let (args, remote_launch) = match remote::extract_remote_args(&args) {
+    let (mut args, remote_launch) = match remote::extract_remote_args(&args) {
         Ok(parsed) => parsed,
         Err(err) => {
             eprintln!("error: {err}");
@@ -556,6 +556,24 @@ fn main() -> io::Result<()> {
         eprintln!("error: --remote can only be used with the default launch command");
         eprintln!("run 'herdr --help' for usage");
         std::process::exit(2);
+    }
+
+    if client::session_picker::launch::should_open_session_list_picker(
+        &args,
+        no_picker,
+        io::stdin().is_terminal(),
+        io::stdout().is_terminal(),
+    ) {
+        let loaded = config::Config::load();
+        let attach_allowed = !should_block_nested(&loaded.config);
+        match client::session_picker::launch::run_and_select(&loaded.config, attach_allowed) {
+            Ok(true) => args = vec![args[0].clone()],
+            Ok(false) => return Ok(()),
+            Err(err) => {
+                eprintln!("herdr: {err}");
+                std::process::exit(1);
+            }
+        }
     }
 
     finish_cli(cli::maybe_run(&args))?;

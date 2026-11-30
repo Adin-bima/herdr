@@ -53,6 +53,20 @@ pub(crate) fn should_open_launch_picker(inputs: &LaunchPickerInputs) -> bool {
         && !inputs.has_command
 }
 
+pub(crate) fn should_open_session_list_picker(
+    args: &[String],
+    no_picker: bool,
+    stdin_tty: bool,
+    stdout_tty: bool,
+) -> bool {
+    !no_picker
+        && stdin_tty
+        && stdout_tty
+        && args.len() == 3
+        && args[1] == "session"
+        && args[2] == "list"
+}
+
 pub(crate) fn picker_options(attach_allowed: bool) -> PickerOptions {
     let preselect = session::active_name().or(Some(session::DEFAULT_SESSION_NAME.to_string()));
     let inside_session = if std::env::var(HERDR_ENV_VAR).ok().as_deref() == Some(HERDR_ENV_VALUE) {
@@ -89,6 +103,27 @@ mod tests {
 
     fn s(items: &[&str]) -> Vec<String> {
         items.iter().map(|item| item.to_string()).collect()
+    }
+
+    #[test]
+    fn session_list_picker_only_for_bare_tty_list() {
+        let list = s(&["herdr", "session", "list"]);
+        assert!(should_open_session_list_picker(&list, false, true, true));
+        assert!(!should_open_session_list_picker(
+            &s(&["herdr", "session", "list", "--json"]),
+            false,
+            true,
+            true
+        ));
+        assert!(!should_open_session_list_picker(&list, true, true, true));
+        assert!(!should_open_session_list_picker(&list, false, false, true));
+        assert!(!should_open_session_list_picker(&list, false, true, false));
+        assert!(!should_open_session_list_picker(
+            &s(&["herdr", "session", "stop", "x"]),
+            false,
+            true,
+            true
+        ));
     }
 
     #[test]
