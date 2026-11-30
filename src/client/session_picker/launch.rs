@@ -68,7 +68,10 @@ pub(crate) fn should_open_session_list_picker(
 }
 
 pub(crate) fn picker_options(attach_allowed: bool) -> PickerOptions {
-    let preselect = session::active_name().or(Some(session::DEFAULT_SESSION_NAME.to_string()));
+    let current = session::active_name();
+    let preselect = current
+        .clone()
+        .or(Some(session::DEFAULT_SESSION_NAME.to_string()));
     let inside_session = if std::env::var(HERDR_ENV_VAR).ok().as_deref() == Some(HERDR_ENV_VALUE) {
         preselect.clone()
     } else {
@@ -76,6 +79,7 @@ pub(crate) fn picker_options(attach_allowed: bool) -> PickerOptions {
     };
     PickerOptions {
         preselect,
+        current,
         inside_session,
         attach_allowed,
     }
@@ -197,6 +201,7 @@ mod tests {
         std::env::remove_var(HERDR_ENV_VAR);
         let options = picker_options(true);
         assert_eq!(options.preselect.as_deref(), Some("work"));
+        assert_eq!(options.current.as_deref(), Some("work"));
         assert_eq!(options.inside_session, None);
 
         std::env::set_var(HERDR_ENV_VAR, HERDR_ENV_VALUE);
@@ -206,6 +211,7 @@ mod tests {
         std::env::remove_var(session::SESSION_ENV_VAR);
         let options = picker_options(true);
         assert_eq!(options.preselect.as_deref(), Some("default"));
+        assert_eq!(options.current, None);
 
         for (key, value) in saved {
             match value {

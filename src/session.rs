@@ -1232,12 +1232,14 @@ mod tests {
 
     #[test]
     fn rename_rejects_default_on_either_side() {
-        assert!(rename_session(DEFAULT_SESSION_NAME, "x")
-            .unwrap_err()
-            .contains("default"));
-        assert!(rename_session("work", DEFAULT_SESSION_NAME)
-            .unwrap_err()
-            .contains("reserved"));
+        assert_eq!(
+            rename_session(DEFAULT_SESSION_NAME, "x").unwrap_err(),
+            "renaming the default session is not supported"
+        );
+        assert_eq!(
+            rename_session("work", DEFAULT_SESSION_NAME).unwrap_err(),
+            "session name default is reserved"
+        );
     }
 
     #[test]

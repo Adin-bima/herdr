@@ -12,8 +12,7 @@ use crate::app::state::Palette;
 use crate::client::shell::{button, display_width, panel, popup, put_right_text, put_text, row};
 
 const MAX_PANEL_WIDTH: u16 = 72;
-const FOOTER_HINTS: &str =
-    " ↑/↓ j/k move · ↵ attach · n new · s stop · d delete · r rename · / filter · q quit";
+const FOOTER_HINTS: &str = " ↑↓ move  ↵ attach  n new  s stop  d del  r rename  / filter  q quit";
 const CURRENT_MARKER: &str = " (current)";
 const MENU_LABELS: [(PickerMenuItem, &str); 4] = [
     (PickerMenuItem::Attach, "Attach"),
@@ -276,7 +275,7 @@ fn render_list(
                 let name = crate::ui::truncate_end(&format!(" {}", session.name), avail);
                 let name_width = display_width(&name);
                 put_text(buf, rect.x, rect.y, name_width, &name, base);
-                if state.preselect() == Some(session.name.as_str()) {
+                if state.current() == Some(session.name.as_str()) {
                     let marker_width = display_width(CURRENT_MARKER);
                     if name_width as usize + marker_width as usize <= avail {
                         let style = if selected {
@@ -535,6 +534,7 @@ mod tests {
     fn options(preselect: Option<&str>) -> PickerOptions {
         PickerOptions {
             preselect: preselect.map(str::to_string),
+            current: preselect.map(str::to_string),
             inside_session: None,
             attach_allowed: true,
         }
@@ -601,6 +601,27 @@ mod tests {
         render_picker(&mut buf, &state, &Palette::catppuccin());
         assert!(row_text_containing(&buf, "work").contains("(current)"));
         assert!(!row_text_containing(&buf, "default").contains("(current)"));
+    }
+
+    #[test]
+    fn current_marker_absent_without_current_session() {
+        let mut o = options(Some("default"));
+        o.current = None;
+        let state = PickerState::new(vec![session("default", PickerSessionStatus::Stopped)], o);
+        let mut buf = Buffer::empty(Rect::new(0, 0, 80, 20));
+        render_picker(&mut buf, &state, &Palette::catppuccin());
+        assert!(!all_text(&buf).contains("(current)"));
+    }
+
+    #[test]
+    fn footer_fits_at_wide_terminal() {
+        let state = two_sessions();
+        let mut buf = Buffer::empty(Rect::new(0, 0, 120, 40));
+        render_picker(&mut buf, &state, &Palette::catppuccin());
+        let text = all_text(&buf);
+        assert!(text.contains("q quit"), "{text}");
+        assert!(text.contains("/ filter"), "{text}");
+        assert!(display_width(FOOTER_HINTS) as usize <= 70);
     }
 
     #[test]

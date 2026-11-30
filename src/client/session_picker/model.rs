@@ -43,6 +43,8 @@ impl From<&SessionInfo> for PickerSession {
 pub(crate) struct PickerOptions {
     /// Session whose row starts selected (`HERDR_SESSION` / pane session).
     pub preselect: Option<String>,
+    /// Session named by `HERDR_SESSION`, without any fallback.
+    pub current: Option<String>,
     /// Some only inside a herdr pane.
     pub inside_session: Option<String>,
     /// False inside a pane unless nested attach is allowed.
@@ -215,8 +217,8 @@ impl PickerState {
             .collect()
     }
 
-    pub(crate) fn preselect(&self) -> Option<&str> {
-        self.options.preselect.as_deref()
+    pub(crate) fn current(&self) -> Option<&str> {
+        self.options.current.as_deref()
     }
 
     pub(crate) fn selected(&self) -> usize {
@@ -416,6 +418,9 @@ impl PickerState {
         let Some(session) = self.selected_session().cloned() else {
             return PickerEffect::None;
         };
+        if self.options.inside_session.as_deref() == Some(session.name.as_str()) {
+            return self.error("detach from herdr first");
+        }
         if session.name == DEFAULT_SESSION_NAME {
             return self.error("cannot delete the default session");
         }
@@ -443,6 +448,24 @@ impl PickerState {
             input: session.name,
         };
         PickerEffect::None
+    }
+
+    /// Bracketed paste: text goes into the active text field only; it never
+    /// triggers browse commands.
+    pub(crate) fn handle_paste(&mut self, text: &str) {
+        let clean: String = text.chars().filter(|c| !c.is_control()).collect();
+        if clean.is_empty() {
+            return;
+        }
+        match &mut self.mode {
+            PickerMode::Filter => {
+                let previous = self.selected_name();
+                self.filter.push_str(&clean);
+                self.refilter(previous);
+            }
+            PickerMode::NameInput { input, .. } => input.push_str(&clean),
+            _ => {}
+        }
     }
 
     fn key_filter(&mut self, key: &KeyEvent) -> PickerEffect {
@@ -594,6 +617,16 @@ impl PickerState {
         y: u16,
         at: Instant,
     ) -> PickerEffect {
+        if self.mode == PickerMode::Filter
+            && matches!(
+                kind,
+                MouseEventKind::Down(MouseButton::Left)
+                    | MouseEventKind::ScrollUp
+                    | MouseEventKind::ScrollDown
+            )
+        {
+            self.mode = PickerMode::Browse;
+        }
         let effect = match self.mode.clone() {
             PickerMode::Browse => {
                 self.message = None;
@@ -716,6 +749,7 @@ mod tests {
     fn opts() -> PickerOptions {
         PickerOptions {
             preselect: None,
+            current: None,
             inside_session: None,
             attach_allowed: true,
         }
@@ -1085,6 +1119,109 @@ mod tests {
         s.handle_key(ch('d'));
         assert_eq!(s.handle_key(ch('n')), PickerEffect::None);
         assert_eq!(s.mode(), &PickerMode::Browse);
+    }
+
+    #[test]
+    fn delete_refused_for_inside_session() {
+        let mut o = opts();
+        o.inside_session = Some("work".into());
+        let mut s = PickerState::new(sessions(&[("work", Running), ("old", Stopped)]), o);
+        assert_eq!(s.handle_key(ch('d')), PickerEffect::None);
+        assert_eq!(s.mode(), &PickerMode::Browse);
+        assert_eq!(
+            s.message(),
+            Some(&PickerMessage::Error("detach from herdr first".into()))
+        );
+        // other sessions still deletable
+        s.handle_key(ch('j'));
+        s.handle_key(ch('d'));
+        assert!(matches!(s.mode(), PickerMode::Confirm(_)));
+    }
+
+    #[test]
+    fn menu_delete_refused_for_inside_session() {
+        let mut o = opts();
+        o.inside_session = Some("work".into());
+        let mut s = PickerState::new(sessions(&[("work", Running)]), o);
+        s.handle_mouse(
+            Some(PickerHit::Row(0)),
+            MouseEventKind::Down(MouseButton::Right),
+            0,
+            0,
+            Instant::now(),
+        );
+        s.handle_key(ch('j'));
+        s.handle_key(ch('j'));
+        assert_eq!(s.handle_key(key(KeyCode::Enter)), PickerEffect::None);
+        assert_eq!(s.mode(), &PickerMode::Browse);
+        assert_eq!(
+            s.message(),
+            Some(&PickerMessage::Error("detach from herdr first".into()))
+        );
+    }
+
+    #[test]
+    fn paste_fills_filter_and_name_input_and_is_ignored_elsewhere() {
+        let mut s = PickerState::new(sessions(&[("alpha", Stopped), ("beta", Stopped)]), opts());
+        s.handle_paste("n\nd");
+        assert_eq!(s.mode(), &PickerMode::Browse);
+        assert_eq!(s.filter(), "");
+        assert_eq!(s.visible_rows().len(), 3);
+
+        s.handle_key(ch('/'));
+        s.handle_paste("al\r\nph\x1b[a");
+        assert_eq!(s.filter(), "alph[a");
+        s.handle_key(key(KeyCode::Esc));
+
+        s.handle_key(ch('n'));
+        s.handle_paste("my\nname\t");
+        assert_eq!(
+            s.mode(),
+            &PickerMode::NameInput {
+                purpose: NamePurpose::New,
+                input: "myname".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn paste_in_filter_refilters() {
+        let mut s = PickerState::new(sessions(&[("alpha", Stopped), ("beta", Stopped)]), opts());
+        s.handle_key(ch('/'));
+        s.handle_paste("bet");
+        assert_eq!(row_names(&s), vec!["beta".to_string(), "<new>".into()]);
+    }
+
+    #[test]
+    fn mouse_click_in_filter_mode_leaves_filter_and_selects() {
+        let mut s = PickerState::new(sessions(&[("alpha", Stopped), ("alps", Stopped)]), opts());
+        s.handle_key(ch('/'));
+        type_str(&mut s, "al");
+        let t = Instant::now();
+        let left = MouseEventKind::Down(MouseButton::Left);
+        s.handle_mouse(Some(PickerHit::Row(1)), left, 0, 0, t);
+        assert_eq!(s.mode(), &PickerMode::Browse);
+        assert_eq!(s.filter(), "al");
+        assert_eq!(s.selected(), 1);
+        assert_eq!(
+            s.handle_mouse(
+                Some(PickerHit::Row(1)),
+                left,
+                0,
+                0,
+                t + Duration::from_millis(100)
+            ),
+            PickerEffect::Attach("alps".into())
+        );
+    }
+
+    #[test]
+    fn wheel_in_filter_mode_leaves_filter() {
+        let mut s = PickerState::new(sessions(&[("alpha", Stopped), ("alps", Stopped)]), opts());
+        s.handle_key(ch('/'));
+        s.handle_mouse(None, MouseEventKind::ScrollDown, 0, 0, Instant::now());
+        assert_eq!(s.mode(), &PickerMode::Browse);
+        assert_eq!(s.selected(), 1);
     }
 
     #[test]

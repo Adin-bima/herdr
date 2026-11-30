@@ -4,7 +4,10 @@ pub(crate) mod view;
 
 use std::time::Instant;
 
-use crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event};
+use crossterm::event::{
+    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    Event,
+};
 use ratatui::layout::Rect;
 
 use crate::app::state::Palette;
@@ -103,14 +106,18 @@ impl PickerTerminal {
     fn enter() -> std::io::Result<Self> {
         let terminal = ratatui::init();
         let guard = Self { terminal };
-        crossterm::execute!(std::io::stdout(), EnableMouseCapture)?;
+        crossterm::execute!(std::io::stdout(), EnableMouseCapture, EnableBracketedPaste)?;
         Ok(guard)
     }
 }
 
 impl Drop for PickerTerminal {
     fn drop(&mut self) {
-        let _ = crossterm::execute!(std::io::stdout(), DisableMouseCapture);
+        let _ = crossterm::execute!(
+            std::io::stdout(),
+            DisableBracketedPaste,
+            DisableMouseCapture
+        );
         ratatui::restore();
     }
 }
@@ -145,6 +152,10 @@ pub(crate) fn run_session_picker(context: PickerContext) -> std::io::Result<Pick
             Event::Mouse(mouse) => {
                 let hit = view::hit_test(&hits, mouse.column, mouse.row);
                 state.handle_mouse(hit, mouse.kind, mouse.column, mouse.row, Instant::now())
+            }
+            Event::Paste(text) => {
+                state.handle_paste(&text);
+                continue;
             }
             _ => continue,
         };
@@ -229,6 +240,7 @@ mod tests {
             sess(names),
             PickerOptions {
                 preselect: None,
+                current: None,
                 inside_session: None,
                 attach_allowed: true,
             },
