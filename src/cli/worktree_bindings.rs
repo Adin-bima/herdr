@@ -220,6 +220,17 @@ mod tests {
             request_with_parent(&owned(&["create", "--parent", "w1", "--no-parent"])),
             Err(ParseError::Clap(_))
         ));
+        for args in [
+            vec!["list"],
+            vec!["open", "--branch", "b"],
+            vec!["remove", "--workspace", "2"],
+        ] {
+            assert_eq!(
+                request_with_parent(&owned(&args)).unwrap().1,
+                ParentFlag::Inherit,
+                "{args:?}"
+            );
+        }
         assert!(matches!(
             request_with_parent(&owned(&["open", "--branch", "b", "--parent", "w1"])),
             Err(ParseError::Clap(_))

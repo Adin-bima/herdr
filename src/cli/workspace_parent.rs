@@ -18,12 +18,13 @@ pub(crate) enum ParentFlag {
 
 impl ParentFlag {
     pub(crate) fn from_matches(matches: &ArgMatches) -> Self {
-        if matches.get_flag(NO_PARENT_ARG) {
+        // Leaves without these arguments (worktree list/open/remove) yield `Err`.
+        if matches.try_get_one::<bool>(NO_PARENT_ARG).ok().flatten() == Some(&true) {
             return Self::Disabled;
         }
-        match matches.get_one::<String>(PARENT_ARG) {
-            Some(value) => Self::Explicit(super::normalize_workspace_id(value)),
-            None => Self::Inherit,
+        match matches.try_get_one::<String>(PARENT_ARG) {
+            Ok(Some(value)) => Self::Explicit(super::normalize_workspace_id(value)),
+            _ => Self::Inherit,
         }
     }
 }
