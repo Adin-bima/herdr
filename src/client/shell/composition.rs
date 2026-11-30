@@ -54,7 +54,7 @@ impl ClientShellState {
                     && self.navigation_target_valid(&pending.target)
             });
         let local_snapshot = self.snapshot.as_deref().filter(|_| local_sidebar);
-        let search_visible = self.mode == ClientShellMode::Navigate && !self.mobile_layout_active();
+        let search_visible = self.space_search_visible();
         let mut render_state = render::ShellRenderState {
             machine_diagnostics: &self.machine_diagnostics,
             endpoints: &self.endpoints,

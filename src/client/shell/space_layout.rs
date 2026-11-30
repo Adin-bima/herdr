@@ -520,7 +520,7 @@ impl ClientShellState {
             machines,
             row_gap: self.config.spaces.row_gap,
         };
-        let filter = self.sidebar_space_filter();
+        let filter = self.space_filter();
         let inputs = SpaceLayoutInputs {
             config: &self.config,
             mode: self.space_list_mode,
@@ -584,14 +584,6 @@ impl ClientShellState {
                 .any(|endpoint| &endpoint.endpoint_id == endpoint_id && endpoint.snapshot.is_some())
         });
         cache.record_computations(built);
-    }
-
-    /// Search text applied to the expanded sidebar.
-    pub(super) fn sidebar_space_filter(&self) -> Option<String> {
-        self.space_search
-            .as_ref()
-            .filter(|_| self.mode == ClientShellMode::Navigate && !self.mobile_layout_active())
-            .and_then(|search| search.filter())
     }
 }
 /// Splits `label` into lines: the first at most `first_width` columns wide,

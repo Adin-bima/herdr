@@ -1533,3 +1533,19 @@ navigate_workspace_down = "/"
     assert!(state.space_search.is_none());
     assert_selected(&state, &ClientEndpointId::Local, "ws_2");
 }
+
+#[test]
+fn open_search_renders_from_the_cached_layout() {
+    for mode in [
+        super::space_list::SpaceListMode::List,
+        super::space_list::SpaceListMode::Tree,
+    ] {
+        let mut state = search_state(mode);
+        enter_navigation(&mut state);
+        preview_key(&mut state, b"/");
+        type_search(&mut state, "wave");
+        state.compose(100, 28).unwrap();
+        state.compose(100, 28).unwrap();
+        assert_eq!(super::space_layout::uncached_builds(), 0, "{mode:?}");
+    }
+}
