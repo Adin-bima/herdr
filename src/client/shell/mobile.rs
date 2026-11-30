@@ -963,7 +963,19 @@ pub(super) fn mobile_space_section(
 ) -> super::space_layout::MobileSection {
     let no_collapsed_groups = HashSet::new();
     let view = super::space_list::SpaceListView::new(key.mode, &no_collapsed_groups);
-    let entries = super::space_list::space_entries(snapshot, &view);
+    // Mobile rows sit one column left of the sidebar; the label follows the
+    // icon and a space.
+    let max_depth = super::space_layout::max_drawn_depth(usize::from(key.content_width) + 1, 3);
+    let entries = super::space_list::space_entries(snapshot, &view)
+        .into_iter()
+        .map(|entry| {
+            if entry.indented {
+                super::space_list::with_drawn_depth(&entry, max_depth)
+            } else {
+                entry
+            }
+        })
+        .collect::<Vec<_>>();
     let labels = entries
         .iter()
         .map(|entry| {

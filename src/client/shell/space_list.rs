@@ -173,6 +173,31 @@ pub(super) fn tree_prefix(entry: &WorkspaceEntry, row_index: usize) -> String {
     prefix
 }
 
+/// Copy of `entry` whose guides are drawn at most `max_depth` levels deep, so
+/// a deep entry still leaves its label room in a narrow list. A nested entry
+/// keeps at least one level. Guides of the hidden levels fold into the
+/// deepest drawn guide column.
+pub(super) fn with_drawn_depth(entry: &WorkspaceEntry, max_depth: u8) -> WorkspaceEntry {
+    let depth = max_depth.max(1);
+    if entry.depth <= depth {
+        return *entry;
+    }
+    let mut capped = *entry;
+    capped.depth = depth;
+    capped.guides = if depth == 1 {
+        0
+    } else {
+        let deepest = u32::from(depth - 2);
+        let kept = entry.guides & ((1u32 << deepest) - 1);
+        if entry.guides >> deepest != 0 {
+            kept | (1 << deepest)
+        } else {
+            kept
+        }
+    };
+    capped
+}
+
 struct TreeLinks {
     /// Children of each snapshot index, in creation order.
     children: Vec<Vec<usize>>,
@@ -507,6 +532,23 @@ mod tests {
             tree_prefix(entry, 0);
             tree_prefix(entry, 1);
         }
+    }
+
+    #[test]
+    fn drawn_depth_folds_hidden_guides_into_last_column() {
+        let mut entry = WorkspaceEntry::flat(0);
+        entry.indented = true;
+        entry.depth = 10;
+        entry.guides = 1 << 6;
+        let capped = with_drawn_depth(&entry, 3);
+        assert_eq!(capped.depth, 3);
+        assert_eq!(capped.guides, 1 << 1);
+        assert_eq!(tree_prefix(&capped, 0), "      │  ├─ ");
+        entry.guides = 1;
+        assert_eq!(with_drawn_depth(&entry, 3).guides, 1);
+        assert_eq!(with_drawn_depth(&entry, 0).depth, 1);
+        assert_eq!(with_drawn_depth(&entry, 0).guides, 0);
+        assert_eq!(with_drawn_depth(&entry, 12).depth, 10);
     }
 
     #[test]

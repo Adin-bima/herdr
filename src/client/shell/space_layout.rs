@@ -7,7 +7,8 @@ use std::hash::{Hash, Hasher};
 
 use super::render::sidebar::workspace_rows;
 use super::space_list::{
-    displayed_space_statuses, space_entries, tree_prefix, SpaceListMode, SpaceListView,
+    displayed_space_statuses, space_entries, tree_prefix, with_drawn_depth, SpaceListMode,
+    SpaceListView,
 };
 use super::*;
 use crate::api::schema::AgentStatus;
@@ -17,6 +18,11 @@ use crate::ui::{display_width, ResolvedToken, ResolvedTokenKind};
 const ROW_RIGHT_MARGIN: usize = 2;
 /// Rows after an entry's first row draw a prefix this much wider.
 const LATER_ROW_EXTRA_PREFIX: usize = 2;
+/// Columns a nested label keeps on every line: deeper tree guides are folded
+/// before they squeeze the label below this.
+pub(super) const MIN_LABEL_WIDTH: usize = 8;
+/// Columns each tree level adds to a row prefix.
+const TREE_LEVEL_WIDTH: usize = 3;
 
 static NO_COLLAPSED_GROUPS: std::sync::LazyLock<HashSet<String>> =
     std::sync::LazyLock::new(HashSet::new);
@@ -247,29 +253,87 @@ fn build_section(
     let entries = space_entries(snapshot, &view);
     let statuses = displayed_space_statuses(snapshot, &entries, &view);
     let row_width = usize::from(key.content_width).saturating_sub(ROW_RIGHT_MARGIN);
-    let rows = entries
+    let (entries, rows) = entries
         .iter()
         .zip(&statuses)
         .map(|(entry, status)| {
-            snapshot
-                .workspaces
-                .get(entry.index)
-                .map_or_else(Vec::new, |workspace| {
-                    wrap_space_rows(
-                        workspace_rows(workspace, *status, entry, &inputs.config.spaces),
-                        row_width,
-                        first_row_prefix_width(entry),
-                        display_width(status_icon(*status, inputs.config.status_indicators)),
-                    )
-                })
+            let Some(workspace) = snapshot.workspaces.get(entry.index) else {
+                return (*entry, Vec::new());
+            };
+            let tokens = workspace_rows(workspace, *status, entry, &inputs.config.spaces);
+            let icon_width = display_width(status_icon(*status, inputs.config.status_indicators));
+            let entry = if entry.indented {
+                with_drawn_depth(
+                    entry,
+                    max_drawn_depth(row_width, label_offset(&tokens, icon_width)),
+                )
+            } else {
+                *entry
+            };
+            let rows = wrap_space_rows(
+                tokens,
+                row_width,
+                first_row_prefix_width(&entry),
+                icon_width,
+            );
+            (entry, rows)
         })
-        .collect();
+        .unzip();
     SpaceSection {
         key,
         entries,
         rows,
         statuses,
     }
+}
+
+/// Deepest tree level whose guides still leave a label [`MIN_LABEL_WIDTH`]
+/// columns in a row `row_width` wide, when the label starts `label_offset`
+/// columns after the first-row prefix.
+pub(super) fn max_drawn_depth(row_width: usize, label_offset: usize) -> u8 {
+    // A nested first-row prefix is one level wider than its depth.
+    let levels = row_width.saturating_sub(label_offset + MIN_LABEL_WIDTH) / TREE_LEVEL_WIDTH;
+    u8::try_from(levels.saturating_sub(1)).unwrap_or(u8::MAX)
+}
+
+/// Widest column, counted from the first-row prefix, at which a label line
+/// of these rows starts.
+fn label_offset(rows: &[Vec<ResolvedToken>], icon_width: usize) -> usize {
+    rows.iter()
+        .enumerate()
+        .filter_map(|(row_index, tokens)| {
+            let label_at = tokens
+                .iter()
+                .position(|token| matches!(token.kind, ResolvedTokenKind::Workspace(_)))?;
+            let extra = if row_index == 0 {
+                0
+            } else {
+                LATER_ROW_EXTRA_PREFIX
+            };
+            Some(extra + label_column(tokens, label_at, icon_width))
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// Columns before the token at `label_at`, separators included.
+fn label_column(tokens: &[ResolvedToken], label_at: usize, icon_width: usize) -> usize {
+    (0..=label_at)
+        .map(|index| {
+            let separator = index.checked_sub(1).map_or(0, |previous| {
+                display_width(crate::ui::sidebar_token_separator(
+                    &tokens[previous],
+                    &tokens[index],
+                ))
+            });
+            let width = if index < label_at {
+                token_width(&tokens[index].kind, icon_width)
+            } else {
+                0
+            };
+            separator + width
+        })
+        .sum()
 }
 
 /// Body geometry of the space list a set of sections is fitted to.
@@ -643,8 +707,7 @@ pub(super) fn wrap_space_rows(
                 LATER_ROW_EXTRA_PREFIX
             };
         let available = row_width.saturating_sub(row_prefix);
-        let label_column = widths[..label_at].iter().sum::<usize>()
-            + separators[..=label_at].iter().sum::<usize>();
+        let label_column = label_column(&tokens, label_at, icon_width);
         let others =
             widths.iter().sum::<usize>() + separators.iter().sum::<usize>() - widths[label_at];
         // When the other tokens do not fit beside the label, the token renderer
@@ -674,9 +737,11 @@ pub(super) fn wrap_space_rows(
                     LATER_ROW_EXTRA_PREFIX
                 },
         );
-        if available <= label_column || rest_width == 0 {
-            // No column is left for the label on some line, so the row is
-            // drawn as configured.
+        if available < label_column + MIN_LABEL_WIDTH {
+            // Callers fold tree guides so every list row keeps this much room
+            // for its label. A narrower rect is a compact rail, not a list:
+            // wrapping there would stack one-column slivers and push the
+            // other spaces out of reach, so the row is drawn as configured.
             wrapped.push(SpaceRow { tokens, indent: 0 });
             continue;
         }
@@ -797,9 +862,18 @@ mod tests {
             token(ResolvedTokenKind::StateIcon),
             token(ResolvedTokenKind::Workspace(label.into())),
         ]];
-        let wrapped = wrap_space_rows(rows, 3, 1, 1);
+        let wrapped = wrap_space_rows(rows.clone(), 12, 1, 1);
+        assert!(wrapped.len() > 2, "row width 12 must wrap");
         let joined = wrapped.iter().filter_map(label_of).collect::<String>();
         assert_eq!(joined, label);
+        // First line: 12 columns minus prefix 1, icon 1 and separator 1.
+        assert_eq!(label_of(&wrapped[0]).map(display_width), Some(9));
+        for row in &wrapped[1..] {
+            assert_eq!(row.indent, 2);
+            assert!(label_of(row).is_some_and(|line| display_width(line) <= 9));
+        }
+        // A rect too narrow for any list row keeps one row per space.
+        assert_eq!(wrap_space_rows(rows, 3, 1, 1).len(), 1);
         assert!(wrap_label(label, 0, 0)
             .iter()
             .all(|chunk| !chunk.is_empty()));

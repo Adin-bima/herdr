@@ -1353,3 +1353,115 @@ fn ctrl_bracket_acts_like_esc_inside_search_and_prefix_cancels_navigate() {
     assert!(state.space_search.is_none());
     assert_ne!(state.mode, ClientShellMode::Navigate);
 }
+
+fn deep_tree_state(depth: usize, sidebar_width: u16) -> ClientShellState {
+    let mut projected = workspaces(depth + 1);
+    for (index, workspace) in projected.workspaces.iter_mut().enumerate() {
+        workspace.label = format!("level {index} orchestrator-reviewer-MED-66{index}");
+    }
+    for child in 2..=depth + 1 {
+        projected
+            .workspace_parents
+            .insert(format!("ws_{child}"), format!("ws_{}", child - 1));
+    }
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.space_list_mode = super::space_list::SpaceListMode::Tree;
+    state.sidebar_width = sidebar_width;
+    state.set_snapshot(Box::new(projected));
+    state.set_pane_surface(surface());
+    state
+}
+
+fn without_whitespace(text: &str) -> String {
+    text.chars().filter(|ch| !ch.is_whitespace()).collect()
+}
+
+#[test]
+fn deep_tree_labels_are_never_cut_in_default_or_narrow_sidebar() {
+    for sidebar_width in [26, 20] {
+        let mut state = deep_tree_state(12, sidebar_width);
+        let frame = state.compose(100, 200).unwrap();
+        let section = state
+            .space_layout
+            .section(&ClientEndpointId::Local)
+            .expect("cached section");
+        assert_eq!(section.entries.len(), 13);
+        assert!(section.entries.iter().any(|entry| entry.indented));
+        let snapshot = state.snapshot.as_deref().unwrap();
+        for (position, entry) in section.entries.iter().enumerate() {
+            let label = &snapshot.workspaces[entry.index].label;
+            let wrapped = section.rows[position]
+                .iter()
+                .flat_map(|row| &row.tokens)
+                .filter_map(|token| match &token.kind {
+                    crate::ui::ResolvedTokenKind::Workspace(line) => Some(line.as_str()),
+                    _ => None,
+                })
+                .collect::<String>();
+            assert_eq!(
+                without_whitespace(&wrapped),
+                without_whitespace(label),
+                "width {sidebar_width}, entry {position}"
+            );
+            let hit = state
+                .hits
+                .workspaces
+                .iter()
+                .find(|hit| hit.workspace_id == snapshot.workspaces[entry.index].workspace_id)
+                .expect("workspace hit");
+            assert_eq!(hit.rect.height, section.row_height(position));
+            // The two right columns hold the collapse toggle, not row text.
+            let text_right = hit.rect.right().saturating_sub(2);
+            let drawn = (hit.rect.y..hit.rect.bottom())
+                .map(|y| {
+                    frame.cells[usize::from(y) * usize::from(frame.width)..]
+                        [usize::from(hit.rect.x)..usize::from(text_right)]
+                        .iter()
+                        .map(|cell| cell.symbol.as_str())
+                        .collect::<String>()
+                })
+                .collect::<String>();
+            assert!(
+                without_whitespace(&drawn).contains(&without_whitespace(label)),
+                "width {sidebar_width}, entry {position}: {drawn:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn deep_tree_mobile_labels_keep_room() {
+    let mut state = deep_tree_state(12, 26);
+    state.compose(100, 200).unwrap();
+    let endpoint = &state.endpoints[0];
+    let snapshot = endpoint.snapshot.as_deref().unwrap();
+    for content_width in [40u16, 24] {
+        let key = super::space_layout::mobile_space_key(
+            &state.config,
+            state.space_list_mode,
+            state.snapshot_epoch,
+            endpoint,
+            snapshot,
+            content_width,
+        );
+        let section =
+            crate::client::shell::mobile::mobile_space_section(key, &endpoint.label, snapshot);
+        assert!(section.entries.iter().any(|entry| entry.depth > 0));
+        for (entry, lines) in section.entries.iter().zip(&section.labels) {
+            for line in lines {
+                assert!(crate::ui::display_width(line) <= usize::from(content_width));
+            }
+            let label = &snapshot.workspaces[entry.index].label;
+            assert!(without_whitespace(&lines.concat()).ends_with(&without_whitespace(label)));
+            // Mobile drops the sidebar's first prefix column.
+            let label_column = crate::ui::display_width(&super::space_list::tree_prefix(entry, 0))
+                .saturating_sub(1)
+                + 3;
+            assert!(
+                label_column + 8 <= usize::from(content_width),
+                "depth {} leaves too little room at width {content_width}",
+                entry.depth
+            );
+        }
+    }
+}
