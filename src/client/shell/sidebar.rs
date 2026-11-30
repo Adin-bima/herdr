@@ -1,3 +1,7 @@
+use super::super::space_list::{
+    displayed_space_status, space_entries, tree_collapse_key, tree_prefix, SpaceListMode,
+    SpaceListView,
+};
 use super::*;
 use ratatui::{
     text::Line,
@@ -270,7 +274,8 @@ pub(crate) fn render_sidebar(
     );
     render_space_mode_toggle(buffer, workspace_area, state.space_list_mode, config, hits);
 
-    let entries = workspace_entries(snapshot, state.collapsed_groups);
+    let view = SpaceListView::new(state.space_list_mode, state.collapsed_groups);
+    let entries = space_entries(snapshot, &view);
     let body = Rect::new(
         workspace_area.x,
         workspace_area.y.saturating_add(WORKSPACE_HEADER_ROWS),
@@ -289,8 +294,8 @@ pub(crate) fn render_sidebar(
                 .map(|workspace| {
                     workspace_rows(
                         workspace,
-                        displayed_workspace_status(snapshot, workspace, state.collapsed_groups),
-                        entry.indented,
+                        displayed_space_status(snapshot, entry, &view),
+                        entry,
                         &config.spaces,
                     )
                     .len()
@@ -347,8 +352,8 @@ pub(crate) fn render_sidebar(
         let Some(workspace) = snapshot.workspaces.get(entry.index) else {
             continue;
         };
-        let status = displayed_workspace_status(snapshot, workspace, state.collapsed_groups);
-        let rows = workspace_rows(workspace, status, entry.indented, &config.spaces);
+        let status = displayed_space_status(snapshot, entry, &view);
+        let rows = workspace_rows(workspace, status, entry, &config.spaces);
         let row_height = (rows.len().max(1).min(u16::MAX as usize) as u16).min(body.height);
         if y.saturating_add(row_height) > body.bottom() {
             break;
@@ -378,14 +383,8 @@ pub(crate) fn render_sidebar(
             dragged,
             palette,
         );
-        let group_toggle = render_parent_group_toggle(
-            buffer,
-            rect,
-            snapshot,
-            entry.index,
-            state.collapsed_groups,
-            palette,
-        );
+        let group_toggle =
+            render_parent_group_toggle(buffer, rect, snapshot, entry, &view, palette);
         hits.workspaces.push(WorkspaceHit {
             rect,
             endpoint_id: ClientEndpointId::Local,
@@ -534,11 +533,7 @@ pub(crate) fn workspace_entries(
             .as_ref()
             .filter(|worktree| grouped.contains(worktree.key.as_str()))
         else {
-            entries.push(WorkspaceEntry {
-                index,
-                indented: false,
-                last_child: false,
-            });
+            entries.push(WorkspaceEntry::flat(index));
             continue;
         };
         if !emitted.insert(&worktree.key) {
@@ -553,11 +548,7 @@ pub(crate) fn workspace_entries(
                 .as_ref()
                 .is_some_and(|worktree| !worktree.is_linked_worktree)
         }) {
-            entries.push(WorkspaceEntry {
-                index: parent,
-                indented: false,
-                last_child: false,
-            });
+            entries.push(WorkspaceEntry::flat(parent));
         }
         if collapsed_groups.contains(&worktree.key) {
             if let Some(active) = group_members.iter().copied().find(|member| {
@@ -568,11 +559,7 @@ pub(crate) fn workspace_entries(
                         .as_ref()
                         .is_some_and(|worktree| worktree.is_linked_worktree)
             }) {
-                entries.push(WorkspaceEntry {
-                    index: active,
-                    indented: true,
-                    last_child: true,
-                });
+                entries.push(WorkspaceEntry::worktree_child(active, true));
             }
             continue;
         }
@@ -587,11 +574,10 @@ pub(crate) fn workspace_entries(
             })
             .collect::<Vec<_>>();
         for (child_index, child) in children.iter().enumerate() {
-            entries.push(WorkspaceEntry {
-                index: *child,
-                indented: true,
-                last_child: child_index + 1 == children.len(),
-            });
+            entries.push(WorkspaceEntry::worktree_child(
+                *child,
+                child_index + 1 == children.len(),
+            ));
         }
     }
     entries
@@ -648,11 +634,17 @@ pub(in crate::client::shell) fn render_parent_group_toggle(
     buffer: &mut Buffer,
     workspace_rect: Rect,
     snapshot: &ClientShellSnapshot,
-    workspace_index: usize,
-    collapsed_groups: &HashSet<String>,
+    entry: &WorkspaceEntry,
+    view: &SpaceListView<'_>,
     palette: &Palette,
 ) -> Option<(Rect, String)> {
-    let key = parent_group_key(snapshot, workspace_index)?;
+    let key = match view.mode {
+        SpaceListMode::List => parent_group_key(snapshot, entry.index)?,
+        SpaceListMode::Tree => {
+            entry.tree_toggle?;
+            tree_collapse_key(&snapshot.workspaces.get(entry.index)?.workspace_id)
+        }
+    };
     let toggle = Rect::new(
         workspace_rect.right().saturating_sub(1),
         workspace_rect.y,
@@ -664,7 +656,7 @@ pub(in crate::client::shell) fn render_parent_group_toggle(
         toggle.x,
         toggle.y,
         toggle.width,
-        if collapsed_groups.contains(&key) {
+        if view.collapsed_groups.contains(&key) {
             "▸"
         } else {
             "▾"
@@ -707,10 +699,10 @@ pub(in crate::client::shell) fn displayed_workspace_status(
 pub(in crate::client::shell) fn workspace_rows(
     workspace: &ClientShellWorkspace,
     status: crate::api::schema::AgentStatus,
-    indented: bool,
+    entry: &WorkspaceEntry,
     config: &SpacesSidebarConfig,
 ) -> Vec<Vec<crate::ui::ResolvedToken>> {
-    let label = if indented && !workspace.custom_label {
+    let label = if entry.worktree_child && !workspace.custom_label {
         workspace
             .branch
             .as_deref()
@@ -728,7 +720,7 @@ pub(in crate::client::shell) fn workspace_rows(
             state_text: status_text(status),
             ahead_behind: workspace.git_ahead_behind,
             tokens: &token_values,
-            suppress_git_details: indented,
+            suppress_git_details: entry.worktree_child,
         },
     )
 }
@@ -753,23 +745,12 @@ pub(in crate::client::shell) fn render_workspace_rows(
         }
         let mut x = area.x;
         if entry.indented {
-            let prefix = if row_index == 0 {
-                if entry.last_child {
-                    "   └─ "
-                } else {
-                    "   ├─ "
-                }
-            } else if entry.last_child {
-                "        "
-            } else {
-                "   │    "
-            };
             x = put_segment(
                 buffer,
                 x,
                 y,
                 area.right(),
-                prefix,
+                &tree_prefix(entry, row_index),
                 Style::default().fg(palette.overlay0),
             );
         } else if row_index == 0 {

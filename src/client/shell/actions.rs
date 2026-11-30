@@ -934,10 +934,9 @@ impl ClientShellState {
                 Some(Method::PaneFocus(PaneTarget { pane_id }))
             }
             KeybindAction::SwitchWorkspace(index) => {
-                let entries = self.navigation_workspace_entries(snapshot);
                 let workspace_id = snapshot
                     .workspaces
-                    .get(entries.get(index)?.index)?
+                    .get(self.numbered_workspace_index(snapshot, index)?)?
                     .workspace_id
                     .clone();
                 self.reveal_workspace(&workspace_id);

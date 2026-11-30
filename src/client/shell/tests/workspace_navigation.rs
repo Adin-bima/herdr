@@ -1026,3 +1026,52 @@ fn kitty_ctrl_bracket_cancels_a_blocked_foreign_preview() {
     assert_ne!(state.mode, ClientShellMode::Navigate);
     assert!(state.navigate_workspace_id.is_none());
 }
+
+fn tree_navigation_state() -> ClientShellState {
+    let mut projected = workspaces(3);
+    projected
+        .workspace_parents
+        .insert("ws_3".into(), "ws_1".into());
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.space_list_mode = super::space_list::SpaceListMode::Tree;
+    state.set_snapshot(Box::new(projected));
+    state.set_pane_surface(surface());
+    state.compose(100, 28).unwrap();
+    let order = state
+        .hits
+        .workspaces
+        .iter()
+        .map(|hit| hit.workspace_id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(order, ["ws_1", "ws_3", "ws_2"]);
+    state
+}
+
+#[test]
+fn number_keys_target_workspace_not_row_in_tree_mode() {
+    let mut state = tree_navigation_state();
+    let mut outcome = ClientShellInput::default();
+    state.record_binding(
+        crate::input::KeybindMatch::Action(crate::input::KeybindAction::SwitchWorkspace(1)),
+        &mut outcome,
+    );
+    assert!(matches!(
+        &outcome.actions[..],
+        [ClientShellAction::Endpoint { request, .. }]
+            if matches!(
+                &request.method,
+                crate::api::schema::Method::WorkspaceFocus(target)
+                    if target.workspace_id == "ws_2"
+            )
+    ));
+}
+
+#[test]
+fn navigate_moves_in_tree_order() {
+    let mut state = tree_navigation_state();
+    enter_navigation(&mut state);
+    preview_key(&mut state, b"\x1b[B");
+    assert_selected(&state, &ClientEndpointId::Local, "ws_3");
+    preview_key(&mut state, b"\x1b[B");
+    assert_selected(&state, &ClientEndpointId::Local, "ws_2");
+}

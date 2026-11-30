@@ -109,15 +109,8 @@ impl ClientShellState {
                 continue;
             };
             let entries = if self.sidebar_collapsed && !mobile && surface_available {
-                snapshot
-                    .workspaces
-                    .iter()
-                    .enumerate()
-                    .map(|(index, _)| WorkspaceEntry {
-                        index,
-                        indented: false,
-                        last_child: false,
-                    })
+                (0..snapshot.workspaces.len())
+                    .map(WorkspaceEntry::flat)
                     .collect()
             } else {
                 let collapsed_groups = if mobile && surface_available {
@@ -126,7 +119,10 @@ impl ClientShellState {
                     self.collapsed_groups_for_endpoint(&endpoint.endpoint_id)
                         .unwrap_or(&empty_collapsed_groups)
                 };
-                render::workspace_entries(snapshot, collapsed_groups)
+                super::space_list::space_entries(
+                    snapshot,
+                    &super::space_list::SpaceListView::new(self.space_list_mode, collapsed_groups),
+                )
             };
             for entry in entries {
                 targets.push(WorkspaceNavigationTarget {

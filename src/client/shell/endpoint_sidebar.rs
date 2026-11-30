@@ -1,4 +1,5 @@
 use super::render::{display_width, put_right_text, put_text, ShellRenderState};
+use super::space_list::{displayed_space_status, space_entries, SpaceListView};
 use super::*;
 
 fn collapsed_groups_for_endpoint<'a>(
@@ -289,8 +290,9 @@ pub(super) fn render_expanded(
         if let Some(snapshot) = endpoint.snapshot.as_deref() {
             let collapsed_groups = collapsed_groups_for_endpoint(state, &endpoint.endpoint_id)
                 .unwrap_or(&empty_collapsed_groups);
+            let view = SpaceListView::new(state.space_list_mode, collapsed_groups);
             rows.extend(
-                super::sidebar::workspace_entries(snapshot, collapsed_groups)
+                space_entries(snapshot, &view)
                     .into_iter()
                     .map(|entry| Row::Workspace {
                         endpoint: endpoint_index,
@@ -316,6 +318,7 @@ pub(super) fn render_expanded(
                 let endpoint = &state.endpoints[*endpoint];
                 let collapsed_groups = collapsed_groups_for_endpoint(state, &endpoint.endpoint_id)
                     .unwrap_or(&empty_collapsed_groups);
+                let view = SpaceListView::new(state.space_list_mode, collapsed_groups);
                 endpoint
                     .snapshot
                     .as_deref()
@@ -324,12 +327,8 @@ pub(super) fn render_expanded(
                         Some(
                             super::sidebar::workspace_rows(
                                 workspace,
-                                super::sidebar::displayed_workspace_status(
-                                    snapshot,
-                                    workspace,
-                                    collapsed_groups,
-                                ),
-                                entry.indented,
+                                displayed_space_status(snapshot, entry, &view),
+                                entry,
                                 &config.spaces,
                             )
                             .len()
@@ -449,17 +448,10 @@ pub(super) fn render_expanded(
                 };
                 let collapsed_groups = collapsed_groups_for_endpoint(state, &endpoint.endpoint_id)
                     .unwrap_or(&empty_collapsed_groups);
-                let status = super::sidebar::displayed_workspace_status(
-                    snapshot,
-                    workspace,
-                    collapsed_groups,
-                );
-                let tokens = super::sidebar::workspace_rows(
-                    workspace,
-                    status,
-                    entry.indented,
-                    &config.spaces,
-                );
+                let view = SpaceListView::new(state.space_list_mode, collapsed_groups);
+                let status = displayed_space_status(snapshot, entry, &view);
+                let tokens =
+                    super::sidebar::workspace_rows(workspace, status, entry, &config.spaces);
                 let height = (tokens.len().max(1).min(u16::MAX as usize) as u16).min(body.height);
                 if y.saturating_add(height) > body.bottom() {
                     break;
@@ -497,12 +489,7 @@ pub(super) fn render_expanded(
                     );
                 }
                 let group_toggle = super::sidebar::render_parent_group_toggle(
-                    buffer,
-                    rect,
-                    snapshot,
-                    entry.index,
-                    collapsed_groups,
-                    palette,
+                    buffer, rect, snapshot, entry, &view, palette,
                 );
                 hits.workspaces.push(WorkspaceHit {
                     rect,

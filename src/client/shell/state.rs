@@ -994,6 +994,41 @@ pub(super) struct WorkspaceEntry {
     pub(super) index: usize,
     pub(super) indented: bool,
     pub(super) last_child: bool,
+    pub(super) depth: u8,
+    /// Bit `k` set: the ancestor at depth `k + 1` has later siblings, so its
+    /// guide line continues past this row.
+    pub(super) guides: u32,
+    pub(super) worktree_child: bool,
+    /// `Some(collapsed)` when the entry has children in the tree.
+    pub(super) tree_toggle: Option<bool>,
+    /// Shown only as context for a search match.
+    #[expect(dead_code, reason = "space search renders dimmed ancestors")]
+    pub(super) dimmed: bool,
+}
+
+impl WorkspaceEntry {
+    pub(super) fn flat(index: usize) -> Self {
+        Self {
+            index,
+            indented: false,
+            last_child: false,
+            depth: 0,
+            guides: 0,
+            worktree_child: false,
+            tree_toggle: None,
+            dimmed: false,
+        }
+    }
+
+    pub(super) fn worktree_child(index: usize, last_child: bool) -> Self {
+        Self {
+            indented: true,
+            last_child,
+            depth: 1,
+            worktree_child: true,
+            ..Self::flat(index)
+        }
+    }
 }
 
 impl ClientShellState {
@@ -1194,14 +1229,33 @@ impl ClientShellState {
         snapshot: &ClientShellSnapshot,
     ) -> Vec<WorkspaceEntry> {
         let empty_collapsed_groups = HashSet::new();
-        if self.mobile_layout_active() {
-            render::workspace_entries(snapshot, &empty_collapsed_groups)
+        let collapsed_groups = if self.mobile_layout_active() {
+            &empty_collapsed_groups
         } else {
-            render::workspace_entries(
-                snapshot,
-                self.collapsed_groups_for_endpoint(&self.active_endpoint_id)
-                    .unwrap_or(&empty_collapsed_groups),
-            )
+            self.collapsed_groups_for_endpoint(&self.active_endpoint_id)
+                .unwrap_or(&empty_collapsed_groups)
+        };
+        super::space_list::space_entries(
+            snapshot,
+            &super::space_list::SpaceListView::new(self.space_list_mode, collapsed_groups),
+        )
+    }
+
+    /// Snapshot index a workspace number key targets. Tree mode numbers
+    /// workspaces in snapshot order, independent of where their rows sit.
+    pub(super) fn numbered_workspace_index(
+        &self,
+        snapshot: &ClientShellSnapshot,
+        index: usize,
+    ) -> Option<usize> {
+        match self.space_list_mode {
+            super::space_list::SpaceListMode::List => self
+                .navigation_workspace_entries(snapshot)
+                .get(index)
+                .map(|entry| entry.index),
+            super::space_list::SpaceListMode::Tree => {
+                (index < snapshot.workspaces.len()).then_some(index)
+            }
         }
     }
 

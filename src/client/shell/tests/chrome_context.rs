@@ -635,3 +635,145 @@ fn global_menu_lists_space_tree_toggle() {
     );
     assert_eq!(items[position + 1].0, "detach");
 }
+
+fn tree_snapshot() -> ClientShellSnapshot {
+    let mut projected = snapshot();
+    let template = projected.workspaces[0].clone();
+    projected.workspaces = (1..=4)
+        .map(|number| {
+            let mut workspace = template.clone();
+            workspace.workspace_id = format!("ws_{number}");
+            workspace.number = number;
+            workspace.label = format!("space-{number}");
+            workspace.focused = number == 1;
+            workspace
+        })
+        .collect();
+    projected.workspace_parents = [("ws_2", "ws_1"), ("ws_3", "ws_1"), ("ws_4", "ws_2")]
+        .into_iter()
+        .map(|(child, parent)| (child.to_string(), parent.to_string()))
+        .collect();
+    projected
+}
+
+#[test]
+fn orchestrator_mode_renders_tree_and_toggle_collapses_parent() {
+    let mut projected = tree_snapshot();
+    projected.workspaces[3].agent_status = AgentStatus::Blocked;
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.space_list_mode = super::space_list::SpaceListMode::Tree;
+    state.set_snapshot(Box::new(projected));
+    state.set_pane_surface(surface());
+    let frame = state.compose(106, 30).expect("tree frame");
+    let order = state
+        .hits
+        .workspaces
+        .iter()
+        .map(|hit| hit.workspace_id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(order, ["ws_1", "ws_2", "ws_4", "ws_3"]);
+    let text = frame_text(&frame);
+    let row_of = |label: &str| {
+        text.lines()
+            .find(|line| line.contains(label))
+            .unwrap_or_else(|| panic!("{label} row in\n{text}"))
+            .to_string()
+    };
+    assert!(!row_of("space-1").contains('─'), "{}", row_of("space-1"));
+    assert!(
+        row_of("space-2").contains("   ├─ "),
+        "{}",
+        row_of("space-2")
+    );
+    assert!(
+        row_of("space-4").contains("   │  └─ "),
+        "{}",
+        row_of("space-4")
+    );
+    assert!(
+        row_of("space-3").contains("   └─ "),
+        "{}",
+        row_of("space-3")
+    );
+    let parent = state.hits.workspaces[0].rect;
+    let (toggle, key) = state.hits.workspaces[0]
+        .group_toggle
+        .clone()
+        .expect("tree toggle on parent");
+    assert_eq!(key, "tree:ws_1");
+    let buffer = frame.to_ratatui_buffer().expect("frame should reconstruct");
+    assert_eq!(buffer[(toggle.x, toggle.y)].symbol(), "▾");
+    assert!(state.hits.workspaces[1].group_toggle.is_some());
+    assert!(state.hits.workspaces[2].group_toggle.is_none());
+    assert!(
+        !(parent.x..parent.right()).any(|x| buffer[(x, parent.y)].fg == state.config.palette.red)
+    );
+
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Left),
+    ] {
+        state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+            kind,
+            column: toggle.x,
+            row: toggle.y,
+            modifiers: KeyModifiers::empty(),
+        })]);
+    }
+    assert!(state.collapsed_groups.contains("tree:ws_1"));
+    let frame = state.compose(106, 30).expect("collapsed tree frame");
+    let order = state
+        .hits
+        .workspaces
+        .iter()
+        .map(|hit| hit.workspace_id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(order, ["ws_1"]);
+    let buffer = frame.to_ratatui_buffer().expect("frame should reconstruct");
+    assert_eq!(buffer[(toggle.x, toggle.y)].symbol(), "▸");
+    let parent = &state.hits.workspaces[0];
+    assert!((parent.rect.x..parent.rect.right())
+        .any(|x| buffer[(x, parent.rect.y)].fg == state.config.palette.red));
+}
+
+#[test]
+fn tree_mode_ignores_workspace_drag_reorder() {
+    let mut projected = tree_snapshot();
+    projected.workspace_parents.clear();
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.space_list_mode = super::space_list::SpaceListMode::Tree;
+    state.set_snapshot(Box::new(projected));
+    state.set_pane_surface(surface());
+    state.compose(106, 24).expect("tree workspaces");
+    let first = state.hits.workspaces[0].rect;
+    let third = state.hits.workspaces[2].rect;
+    let mut actions = Vec::new();
+    for (kind, rect, row) in [
+        (MouseEventKind::Down(MouseButton::Left), first, first.y),
+        (
+            MouseEventKind::Drag(MouseButton::Left),
+            third,
+            third.bottom(),
+        ),
+        (MouseEventKind::Up(MouseButton::Left), third, third.bottom()),
+    ] {
+        let outcome =
+            state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+                kind,
+                column: rect.x + 2,
+                row,
+                modifiers: KeyModifiers::empty(),
+            })]);
+        assert!(state.chrome_drag.is_none());
+        actions.extend(outcome.actions);
+    }
+    assert!(!actions.iter().any(|action| matches!(
+        action,
+        ClientShellAction::Endpoint { request, .. }
+            if matches!(
+                request.method,
+                crate::api::schema::Method::WorkspaceMove(_)
+                    | crate::api::schema::Method::WorkspaceMoveBlock(_)
+            )
+    )));
+}

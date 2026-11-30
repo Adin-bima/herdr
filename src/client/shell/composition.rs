@@ -609,6 +609,7 @@ impl ClientShellState {
                 &self.endpoints,
                 &self.active_endpoint_id,
                 &self.config,
+                self.space_list_mode,
                 self.navigate_workspace_id
                     .as_ref()
                     .filter(|_| valid_navigation_target),

@@ -367,6 +367,7 @@ pub(super) fn render_mobile_switcher(
     endpoints: &[ClientShellEndpoint],
     active_endpoint_id: &ClientEndpointId,
     config: &ClientShellConfig,
+    space_list_mode: super::space_list::SpaceListMode,
     selected_workspace_id: Option<&WorkspaceNavigationTarget>,
     scroll: &mut usize,
     reveal_workspace: &mut bool,
@@ -441,6 +442,7 @@ pub(super) fn render_mobile_switcher(
         endpoints,
         active_endpoint_id,
         config,
+        space_list_mode,
         selected_workspace_id,
         viewport.width.saturating_sub(1),
     );
@@ -577,6 +579,7 @@ fn mobile_items(
     endpoints: &[ClientShellEndpoint],
     active_endpoint_id: &ClientEndpointId,
     config: &ClientShellConfig,
+    space_list_mode: super::space_list::SpaceListMode,
     selected_workspace_id: Option<&WorkspaceNavigationTarget>,
     content_width: u16,
 ) -> Vec<MobileItem> {
@@ -753,8 +756,10 @@ fn mobile_items(
         ClientMobileTarget::NewWorkspace,
         palette,
     ));
+    let no_collapsed_groups = HashSet::new();
+    let view = super::space_list::SpaceListView::new(space_list_mode, &no_collapsed_groups);
     for endpoint in super::aggregate_navigation::cached_endpoint_snapshots(endpoints) {
-        for entry in super::render::workspace_entries(endpoint.snapshot, &HashSet::new()) {
+        for entry in super::space_list::space_entries(endpoint.snapshot, &view) {
             let Some(workspace) = endpoint.snapshot.workspaces.get(entry.index) else {
                 continue;
             };
@@ -778,16 +783,19 @@ fn mobile_items(
             } else {
                 palette.panel_bg
             };
-            let connector = if entry.indented {
-                if entry.last_child {
-                    "└─ "
+            // Mobile rows sit one column further left than the sidebar.
+            let mobile_prefix = |row_index| {
+                if entry.indented {
+                    super::space_list::tree_prefix(&entry, row_index).split_off(1)
                 } else {
-                    "├─ "
+                    String::from("  ")
                 }
-            } else {
-                ""
             };
-            let name = if entry.indented && !workspace.custom_label {
+            let connector = mobile_prefix(0);
+            let name_width = usize::from(
+                content_width.saturating_sub(display_width(&connector).saturating_add(3)),
+            );
+            let name = if entry.worktree_child && !workspace.custom_label {
                 workspace
                     .branch
                     .as_deref()
@@ -797,15 +805,7 @@ fn mobile_items(
                 &workspace.label
             };
             let branch = workspace.branch.as_deref().unwrap_or("shell");
-            let detail_prefix = if entry.indented {
-                if entry.last_child {
-                    "       "
-                } else {
-                    "  │    "
-                }
-            } else {
-                "  "
-            };
+            let detail_prefix = mobile_prefix(1);
             let dim = if endpoint.stale() {
                 Modifier::DIM
             } else {
@@ -830,7 +830,7 @@ fn mobile_items(
                 lines: vec![
                     Line::from(vec![
                         Span::styled(
-                            format!("  {connector}"),
+                            connector,
                             Style::default()
                                 .fg(palette.overlay0)
                                 .bg(background)
@@ -844,11 +844,7 @@ fn mobile_items(
                         Span::styled(
                             crate::ui::truncate_end(
                                 &format!("{} · {name}", endpoint.label),
-                                usize::from(content_width.saturating_sub(if entry.indented {
-                                    8
-                                } else {
-                                    5
-                                })),
+                                name_width,
                             ),
                             Style::default()
                                 .fg(foreground)

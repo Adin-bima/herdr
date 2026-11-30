@@ -1,4 +1,13 @@
+use std::collections::{HashMap, HashSet};
+
 use serde::{Deserialize, Serialize};
+
+use super::state::WorkspaceEntry;
+use crate::api::schema::AgentStatus;
+use crate::protocol::ClientShellSnapshot;
+
+/// Deepest nesting level the tree renders; deeper workspaces share this depth.
+const MAX_TREE_DEPTH: u8 = 31;
 
 /// How the space list presents workspaces: flat in snapshot order, or nested
 /// under their parent workspaces.
@@ -26,9 +35,255 @@ impl SpaceListMode {
     }
 }
 
+/// Inputs that decide which workspace rows the space list shows and in which
+/// order.
+pub(super) struct SpaceListView<'a> {
+    pub(super) mode: SpaceListMode,
+    pub(super) collapsed_groups: &'a HashSet<String>,
+    /// Lowercased search text; `None` shows every row.
+    #[expect(dead_code, reason = "space search sets and reads the filter")]
+    pub(super) filter: Option<&'a str>,
+}
+
+impl<'a> SpaceListView<'a> {
+    pub(super) fn new(mode: SpaceListMode, collapsed_groups: &'a HashSet<String>) -> Self {
+        Self {
+            mode,
+            collapsed_groups,
+            filter: None,
+        }
+    }
+}
+
+pub(super) fn space_entries(
+    snapshot: &ClientShellSnapshot,
+    view: &SpaceListView<'_>,
+) -> Vec<WorkspaceEntry> {
+    match view.mode {
+        SpaceListMode::List => super::render::workspace_entries(snapshot, view.collapsed_groups),
+        SpaceListMode::Tree => tree_entries(snapshot, view.collapsed_groups),
+    }
+}
+
+pub(super) fn tree_collapse_key(workspace_id: &str) -> String {
+    format!("tree:{workspace_id}")
+}
+
+pub(super) fn displayed_space_status(
+    snapshot: &ClientShellSnapshot,
+    entry: &WorkspaceEntry,
+    view: &SpaceListView<'_>,
+) -> AgentStatus {
+    let Some(workspace) = snapshot.workspaces.get(entry.index) else {
+        return AgentStatus::Unknown;
+    };
+    match view.mode {
+        SpaceListMode::List => super::render::sidebar::displayed_workspace_status(
+            snapshot,
+            workspace,
+            view.collapsed_groups,
+        ),
+        SpaceListMode::Tree if entry.tree_toggle == Some(true) => {
+            let children = TreeLinks::new(snapshot).children;
+            let mut visited = HashSet::from([entry.index]);
+            let mut pending = vec![entry.index];
+            let mut status = workspace.agent_status;
+            while let Some(node) = pending.pop() {
+                for &child in &children[node] {
+                    if visited.insert(child) {
+                        let candidate = snapshot.workspaces[child].agent_status;
+                        if super::status_priority(candidate) > super::status_priority(status) {
+                            status = candidate;
+                        }
+                        pending.push(child);
+                    }
+                }
+            }
+            status
+        }
+        SpaceListMode::Tree => workspace.agent_status,
+    }
+}
+
+/// Connector text drawn before a nested workspace row. Root rows get none.
+pub(super) fn tree_prefix(entry: &WorkspaceEntry, row_index: usize) -> String {
+    if entry.depth == 0 {
+        return String::new();
+    }
+    let mut prefix = String::from("   ");
+    for level in 0..u32::from(entry.depth - 1) {
+        prefix.push_str(if entry.guides & (1 << level) != 0 {
+            "│  "
+        } else {
+            "   "
+        });
+    }
+    prefix.push_str(match (row_index == 0, entry.last_child) {
+        (true, true) => "└─ ",
+        (true, false) => "├─ ",
+        (false, true) => "     ",
+        (false, false) => "│    ",
+    });
+    prefix
+}
+
+struct TreeLinks {
+    /// Children of each snapshot index, in creation order.
+    children: Vec<Vec<usize>>,
+    is_root: Vec<bool>,
+}
+
+impl TreeLinks {
+    fn new(snapshot: &ClientShellSnapshot) -> Self {
+        let count = snapshot.workspaces.len();
+        let index_of = snapshot
+            .workspaces
+            .iter()
+            .enumerate()
+            .map(|(index, workspace)| (workspace.workspace_id.as_str(), index))
+            .collect::<HashMap<_, _>>();
+        let mut children = vec![Vec::new(); count];
+        let mut is_root = vec![true; count];
+        for (index, workspace) in snapshot.workspaces.iter().enumerate() {
+            let parent = snapshot
+                .workspace_parents
+                .get(&workspace.workspace_id)
+                .and_then(|parent_id| index_of.get(parent_id.as_str()).copied())
+                .filter(|parent| *parent != index);
+            if let Some(parent) = parent {
+                children[parent].push(index);
+                is_root[index] = false;
+            }
+        }
+        for siblings in &mut children {
+            siblings.sort_by_key(|child| {
+                crate::workspace::public_workspace_number(&snapshot.workspaces[*child].workspace_id)
+                    .map_or((1, 0), |number| (0, number))
+            });
+        }
+        Self { children, is_root }
+    }
+}
+
+fn tree_entries(
+    snapshot: &ClientShellSnapshot,
+    collapsed_groups: &HashSet<String>,
+) -> Vec<WorkspaceEntry> {
+    struct Frame {
+        index: usize,
+        depth: u8,
+        guides: u32,
+        last_child: bool,
+        hidden: bool,
+    }
+
+    let links = TreeLinks::new(snapshot);
+    let count = snapshot.workspaces.len();
+    let mut visited = vec![false; count];
+    let mut entries = Vec::with_capacity(count);
+    // Regular roots first; then any workspace left unreached sits on a stale
+    // parent cycle and becomes a root itself.
+    let roots = (0..count)
+        .filter(|index| links.is_root[*index])
+        .chain(0..count)
+        .collect::<Vec<_>>();
+    for root in roots {
+        if visited[root] {
+            continue;
+        }
+        let mut stack = vec![Frame {
+            index: root,
+            depth: 0,
+            guides: 0,
+            last_child: false,
+            hidden: false,
+        }];
+        while let Some(frame) = stack.pop() {
+            if visited[frame.index] {
+                continue;
+            }
+            visited[frame.index] = true;
+            let children = links.children[frame.index]
+                .iter()
+                .copied()
+                .filter(|child| !visited[*child])
+                .collect::<Vec<_>>();
+            let collapsed = collapsed_groups.contains(&tree_collapse_key(
+                &snapshot.workspaces[frame.index].workspace_id,
+            ));
+            if !frame.hidden {
+                entries.push(WorkspaceEntry {
+                    index: frame.index,
+                    indented: frame.depth > 0,
+                    last_child: frame.last_child,
+                    depth: frame.depth,
+                    guides: frame.guides,
+                    worktree_child: false,
+                    tree_toggle: (!children.is_empty()).then_some(collapsed),
+                    dimmed: false,
+                });
+            }
+            let child_guides = if frame.depth > 0 && !frame.last_child {
+                frame.guides | (1 << (frame.depth - 1))
+            } else {
+                frame.guides
+            };
+            let child_depth = frame.depth.saturating_add(1).min(MAX_TREE_DEPTH);
+            let last = children.len().saturating_sub(1);
+            for (position, child) in children.into_iter().enumerate().rev() {
+                stack.push(Frame {
+                    index: child,
+                    depth: child_depth,
+                    guides: child_guides,
+                    last_child: position == last,
+                    hidden: frame.hidden || collapsed,
+                });
+            }
+        }
+    }
+    entries
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::ClientShellWorktree;
+
+    fn tree_snapshot(order: &[usize], parents: &[(usize, usize)]) -> ClientShellSnapshot {
+        let mut snapshot = super::super::tests::snapshot();
+        let template = snapshot.workspaces[0].clone();
+        snapshot.workspaces = order
+            .iter()
+            .map(|number| {
+                let mut workspace = template.clone();
+                workspace.workspace_id = format!("w{number}");
+                workspace.number = *number;
+                workspace.label = format!("space-{number}");
+                workspace.focused = false;
+                workspace.agent_status = AgentStatus::Idle;
+                workspace
+            })
+            .collect();
+        snapshot.workspace_parents = parents
+            .iter()
+            .map(|(child, parent)| (format!("w{child}"), format!("w{parent}")))
+            .collect();
+        snapshot
+    }
+
+    fn tree(snapshot: &ClientShellSnapshot, collapsed: &HashSet<String>) -> Vec<WorkspaceEntry> {
+        space_entries(
+            snapshot,
+            &SpaceListView::new(SpaceListMode::Tree, collapsed),
+        )
+    }
+
+    fn ids(snapshot: &ClientShellSnapshot, entries: &[WorkspaceEntry]) -> Vec<String> {
+        entries
+            .iter()
+            .map(|entry| snapshot.workspaces[entry.index].workspace_id.clone())
+            .collect()
+    }
 
     #[test]
     fn toggles_and_labels() {
@@ -37,5 +292,160 @@ mod tests {
         assert_eq!(SpaceListMode::Tree.toggled(), SpaceListMode::List);
         assert_eq!(SpaceListMode::List.label(), "list");
         assert_eq!(SpaceListMode::Tree.label(), "tree");
+    }
+
+    #[test]
+    fn tree_lists_orphans_and_parentless_as_roots_in_snapshot_order() {
+        let snapshot = tree_snapshot(&[3, 1, 2], &[(2, 9)]);
+        let entries = tree(&snapshot, &HashSet::new());
+        assert_eq!(ids(&snapshot, &entries), ["w3", "w1", "w2"]);
+        assert!(entries
+            .iter()
+            .all(|entry| entry.depth == 0 && !entry.indented && entry.tree_toggle.is_none()));
+    }
+
+    #[test]
+    fn tree_nests_children_recursively_in_creation_order() {
+        let snapshot = tree_snapshot(&[5, 1, 3, 2], &[(5, 1), (2, 1), (3, 2)]);
+        let entries = tree(&snapshot, &HashSet::new());
+        assert_eq!(ids(&snapshot, &entries), ["w1", "w2", "w3", "w5"]);
+        assert_eq!(
+            entries.iter().map(|entry| entry.depth).collect::<Vec<_>>(),
+            [0, 1, 2, 1]
+        );
+        assert_eq!(entries[0].tree_toggle, Some(false));
+        assert_eq!(entries[1].tree_toggle, Some(false));
+        assert_eq!(entries[2].tree_toggle, None);
+        assert!(!entries[1].last_child);
+        assert!(entries[2].last_child);
+        assert_eq!(entries[2].guides & 1, 1);
+        assert!(entries[3].last_child);
+        assert_eq!(entries[3].guides, 0);
+        assert!(entries.iter().all(|entry| !entry.worktree_child));
+    }
+
+    #[test]
+    fn tree_collapse_hides_descendants_and_aggregates_status() {
+        let mut snapshot = tree_snapshot(&[1, 2, 3, 4], &[(2, 1), (3, 2)]);
+        snapshot.workspaces[2].agent_status = AgentStatus::Blocked;
+        let collapsed = HashSet::from([tree_collapse_key("w1")]);
+        let entries = tree(&snapshot, &collapsed);
+        assert_eq!(ids(&snapshot, &entries), ["w1", "w4"]);
+        assert_eq!(entries[0].tree_toggle, Some(true));
+        let view = SpaceListView::new(SpaceListMode::Tree, &collapsed);
+        assert_eq!(
+            displayed_space_status(&snapshot, &entries[0], &view),
+            AgentStatus::Blocked
+        );
+        assert_eq!(
+            displayed_space_status(&snapshot, &entries[1], &view),
+            AgentStatus::Idle
+        );
+
+        let expanded = HashSet::new();
+        let view = SpaceListView::new(SpaceListMode::Tree, &expanded);
+        let entries = tree(&snapshot, &expanded);
+        assert_eq!(ids(&snapshot, &entries), ["w1", "w2", "w3", "w4"]);
+        assert_eq!(
+            displayed_space_status(&snapshot, &entries[0], &view),
+            AgentStatus::Idle
+        );
+    }
+
+    #[test]
+    fn tree_tolerates_parent_cycles_and_self_parent() {
+        let snapshot = tree_snapshot(&[1, 2, 3, 4], &[(1, 2), (2, 1), (3, 3), (4, 1)]);
+        let entries = tree(&snapshot, &HashSet::new());
+        let mut seen = ids(&snapshot, &entries);
+        assert_eq!(seen.len(), 4);
+        seen.sort();
+        assert_eq!(seen, ["w1", "w2", "w3", "w4"]);
+        let collapsed = HashSet::from([tree_collapse_key("w1"), tree_collapse_key("w2")]);
+        let entries = tree(&snapshot, &collapsed);
+        assert!(!entries.is_empty());
+        let view = SpaceListView::new(SpaceListMode::Tree, &collapsed);
+        for entry in &entries {
+            displayed_space_status(&snapshot, entry, &view);
+        }
+    }
+
+    #[test]
+    fn deep_tree_clamps_guides_without_panic() {
+        let order = (1..=40).collect::<Vec<_>>();
+        let parents = (2..=40).map(|child| (child, child - 1)).collect::<Vec<_>>();
+        let snapshot = tree_snapshot(&order, &parents);
+        let entries = tree(&snapshot, &HashSet::new());
+        assert_eq!(entries.len(), 40);
+        assert_eq!(entries.last().map(|entry| entry.depth), Some(31));
+        for entry in &entries {
+            tree_prefix(entry, 0);
+            tree_prefix(entry, 1);
+        }
+    }
+
+    #[test]
+    fn list_mode_matches_legacy_workspace_entries() {
+        let mut snapshot = tree_snapshot(&[1, 2, 3, 4], &[(4, 1)]);
+        for (index, linked) in [(0, false), (1, true), (3, true)] {
+            snapshot.workspaces[index].worktree = Some(ClientShellWorktree {
+                key: "repo".into(),
+                label: "repo".into(),
+                is_linked_worktree: linked,
+            });
+        }
+        let collapsed = HashSet::new();
+        let legacy = super::super::render::workspace_entries(&snapshot, &collapsed);
+        let entries = space_entries(
+            &snapshot,
+            &SpaceListView::new(SpaceListMode::List, &collapsed),
+        );
+        let shape = |entries: &[WorkspaceEntry]| {
+            entries
+                .iter()
+                .map(|entry| (entry.index, entry.indented, entry.last_child))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shape(&entries), shape(&legacy));
+        assert_eq!(
+            shape(&entries),
+            [
+                (0, false, false),
+                (1, true, false),
+                (3, true, true),
+                (2, false, false)
+            ]
+        );
+        for entry in &entries {
+            assert_eq!(entry.worktree_child, entry.indented);
+            assert_eq!(entry.depth, u8::from(entry.indented));
+            assert_eq!(entry.guides, 0);
+            assert_eq!(entry.tree_toggle, None);
+        }
+    }
+
+    #[test]
+    fn tree_prefix_reproduces_legacy_worktree_connectors() {
+        let mut entry = WorkspaceEntry::flat(0);
+        entry.indented = true;
+        entry.depth = 1;
+        assert_eq!(tree_prefix(&entry, 0), "   ├─ ");
+        assert_eq!(tree_prefix(&entry, 1), "   │    ");
+        entry.last_child = true;
+        assert_eq!(tree_prefix(&entry, 0), "   └─ ");
+        assert_eq!(tree_prefix(&entry, 1), "        ");
+        assert_eq!(tree_prefix(&WorkspaceEntry::flat(0), 0), "");
+    }
+
+    #[test]
+    fn tree_prefix_draws_nested_guides() {
+        let mut entry = WorkspaceEntry::flat(0);
+        entry.indented = true;
+        entry.depth = 2;
+        entry.guides = 1;
+        entry.last_child = true;
+        assert_eq!(tree_prefix(&entry, 0), "   │  └─ ");
+        assert_eq!(tree_prefix(&entry, 1), "   │       ");
+        entry.guides = 0;
+        assert_eq!(tree_prefix(&entry, 0), "      └─ ");
     }
 }
