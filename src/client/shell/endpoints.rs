@@ -618,6 +618,7 @@ impl ClientShellState {
                 .iter()
                 .any(|agent| &agent.pane_id == pane_id)
         });
+        self.snapshot_epoch = self.snapshot_epoch.wrapping_add(1);
         let endpoint = &mut self.endpoints[index];
         endpoint.agent_recency = recency;
         endpoint.snapshot_generation = generation;
@@ -672,6 +673,7 @@ impl ClientShellState {
         };
         if changed {
             self.snapshot = self.endpoints[index].snapshot.clone();
+            self.snapshot_epoch = self.snapshot_epoch.wrapping_add(1);
         }
         changed
     }

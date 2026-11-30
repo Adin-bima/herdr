@@ -777,3 +777,133 @@ fn tree_mode_ignores_workspace_drag_reorder() {
             )
     )));
 }
+
+fn long_label_snapshot(count: usize) -> ClientShellSnapshot {
+    let mut projected = snapshot();
+    let template = projected.workspaces[0].clone();
+    projected.workspaces = (1..=count)
+        .map(|number| ClientShellWorkspace {
+            workspace_id: format!("ws_{number}"),
+            number,
+            label: format!("wave reviewer MED-66{number:02} orchestrator follow-up"),
+            focused: number == 1,
+            ..template.clone()
+        })
+        .collect();
+    projected
+}
+
+/// Column of `needle` in `row`, counted in cells rather than bytes.
+fn cell_column(row: &str, needle: &str) -> Option<usize> {
+    row.find(needle).map(|byte| row[..byte].chars().count())
+}
+
+#[test]
+fn long_label_wraps_without_ellipsis_and_continuation_row_click_selects_workspace() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(long_label_snapshot(2)));
+    state.set_pane_surface(surface());
+    let frame = state.compose(106, 30).expect("wrapped sidebar");
+    let sidebar_width = usize::from(state.hits.sidebar_divider.x);
+    let sidebar = frame_rows(&frame)
+        .into_iter()
+        .map(|row| row.chars().take(sidebar_width).collect::<String>())
+        .collect::<Vec<_>>();
+    assert!(sidebar.iter().all(|row| !row.contains('…')), "{sidebar:#?}");
+    let hit = state
+        .hits
+        .workspaces
+        .iter()
+        .find(|hit| hit.workspace_id == "ws_2")
+        .expect("second workspace hit")
+        .rect;
+    assert!(hit.height > 2, "label rows plus branch row: {hit:?}");
+    let first_row = &sidebar[usize::from(hit.y)];
+    let label_column = cell_column(first_row, "wave").expect("label on first row");
+    let continuation_y = (hit.y + 1..hit.bottom())
+        .find(|y| sidebar[usize::from(*y)].contains("orchestrator"))
+        .expect("continuation row");
+    assert_eq!(
+        cell_column(&sidebar[usize::from(continuation_y)], "orchestrator"),
+        Some(label_column),
+        "{sidebar:#?}"
+    );
+    let label_text = (hit.y..hit.bottom())
+        .map(|y| sidebar[usize::from(y)].clone())
+        .collect::<Vec<_>>()
+        .join(" ");
+    for fragment in ["wave", "reviewer", "MED-6602", "orchestrator", "follow-up"] {
+        assert!(label_text.contains(fragment), "{fragment} in {label_text}");
+    }
+
+    let computations = state.space_layout.computations;
+    assert!(computations > 0);
+    state.compose(106, 30).expect("unchanged sidebar");
+    assert_eq!(
+        state.space_layout.computations, computations,
+        "an unchanged frame must reuse the cached layout"
+    );
+    assert_eq!(
+        super::space_layout::uncached_builds(),
+        0,
+        "render must read the refreshed cache"
+    );
+
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Left),
+    ] {
+        let outcome =
+            state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+                kind,
+                column: hit.x + 6,
+                row: continuation_y,
+                modifiers: KeyModifiers::empty(),
+            })]);
+        if kind == MouseEventKind::Up(MouseButton::Left) {
+            assert!(matches!(
+                &outcome.actions[..],
+                [ClientShellAction::Endpoint { request, .. }]
+                    if matches!(
+                        &request.method,
+                        crate::api::schema::Method::WorkspaceFocus(target)
+                            if target.workspace_id == "ws_2"
+                    )
+            ));
+        }
+    }
+}
+
+#[test]
+fn reveal_focused_workspace_accounts_for_wrapped_heights() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(long_label_snapshot(8)));
+    state.set_pane_surface(surface());
+    state.compose(106, 24).expect("initial sidebar");
+    assert!(state.hits.workspace_max_scroll > 0);
+
+    let mut update = state.snapshot.as_deref().expect("snapshot").clone();
+    update.revision = 2;
+    update.focused_workspace_id = Some("ws_8".into());
+    for workspace in &mut update.workspaces {
+        workspace.focused = workspace.workspace_id == "ws_8";
+    }
+    let mut updated_surface = surface();
+    updated_surface.projection_revision = 2;
+    state.set_snapshot(Box::new(update));
+    state.set_pane_surface(updated_surface);
+    state.reveal_focused_workspace = true;
+    state.compose(106, 24).expect("revealed sidebar");
+
+    let body = state.hits.workspace_body;
+    let hit = state
+        .hits
+        .workspaces
+        .iter()
+        .find(|hit| hit.workspace_id == "ws_8")
+        .expect("focused workspace revealed")
+        .rect;
+    assert!(hit.height > 2, "{hit:?}");
+    assert!(hit.bottom() <= body.bottom(), "{hit:?} inside {body:?}");
+    assert_eq!(super::space_layout::uncached_builds(), 0);
+}

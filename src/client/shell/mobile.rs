@@ -11,6 +11,14 @@ use super::*;
 
 const MOBILE_BUTTON_WIDTH: u16 = 10;
 
+/// How the switcher lists spaces, and the cache holding their rows.
+#[derive(Clone, Copy)]
+pub(super) struct MobileSpaces<'a> {
+    pub(super) mode: super::space_list::SpaceListMode,
+    pub(super) layout: &'a super::space_layout::SpaceLayoutCache,
+    pub(super) snapshot_epoch: u64,
+}
+
 struct MobileItem {
     lines: Vec<Line<'static>>,
     background: Color,
@@ -367,7 +375,7 @@ pub(super) fn render_mobile_switcher(
     endpoints: &[ClientShellEndpoint],
     active_endpoint_id: &ClientEndpointId,
     config: &ClientShellConfig,
-    space_list_mode: super::space_list::SpaceListMode,
+    spaces: MobileSpaces<'_>,
     selected_workspace_id: Option<&WorkspaceNavigationTarget>,
     scroll: &mut usize,
     reveal_workspace: &mut bool,
@@ -442,7 +450,7 @@ pub(super) fn render_mobile_switcher(
         endpoints,
         active_endpoint_id,
         config,
-        space_list_mode,
+        spaces,
         selected_workspace_id,
         viewport.width.saturating_sub(1),
     );
@@ -579,7 +587,7 @@ fn mobile_items(
     endpoints: &[ClientShellEndpoint],
     active_endpoint_id: &ClientEndpointId,
     config: &ClientShellConfig,
-    space_list_mode: super::space_list::SpaceListMode,
+    spaces: MobileSpaces<'_>,
     selected_workspace_id: Option<&WorkspaceNavigationTarget>,
     content_width: u16,
 ) -> Vec<MobileItem> {
@@ -756,10 +764,30 @@ fn mobile_items(
         ClientMobileTarget::NewWorkspace,
         palette,
     ));
-    let no_collapsed_groups = HashSet::new();
-    let view = super::space_list::SpaceListView::new(space_list_mode, &no_collapsed_groups);
     for endpoint in super::aggregate_navigation::cached_endpoint_snapshots(endpoints) {
-        for entry in super::space_list::space_entries(endpoint.snapshot, &view) {
+        let key = super::space_layout::mobile_space_key(
+            config,
+            spaces.mode,
+            spaces.snapshot_epoch,
+            &endpoints[endpoint.endpoint_index],
+            endpoint.snapshot,
+            content_width,
+        );
+        let section = match spaces
+            .layout
+            .mobile_section(endpoint.endpoint_id, &key, endpoint.label)
+        {
+            Some(section) => std::borrow::Cow::Borrowed(section),
+            None => {
+                super::space_layout::record_uncached_build();
+                std::borrow::Cow::Owned(mobile_space_section(
+                    key,
+                    endpoint.label,
+                    endpoint.snapshot,
+                ))
+            }
+        };
+        for (entry, label_lines) in section.entries.iter().zip(&section.labels) {
             let Some(workspace) = endpoint.snapshot.workspaces.get(entry.index) else {
                 continue;
             };
@@ -783,29 +811,9 @@ fn mobile_items(
             } else {
                 palette.panel_bg
             };
-            // Mobile rows sit one column further left than the sidebar.
-            let mobile_prefix = |row_index| {
-                if entry.indented {
-                    super::space_list::tree_prefix(&entry, row_index).split_off(1)
-                } else {
-                    String::from("  ")
-                }
-            };
-            let connector = mobile_prefix(0);
-            let name_width = usize::from(
-                content_width.saturating_sub(display_width(&connector).saturating_add(3)),
-            );
-            let name = if entry.worktree_child && !workspace.custom_label {
-                workspace
-                    .branch
-                    .as_deref()
-                    .and_then(|branch| branch.strip_prefix("worktree/").or(Some(branch)))
-                    .unwrap_or(&workspace.label)
-            } else {
-                &workspace.label
-            };
+            let connector = mobile_space_prefix(entry, 0);
             let branch = workspace.branch.as_deref().unwrap_or("shell");
-            let detail_prefix = mobile_prefix(1);
+            let detail_prefix = mobile_space_prefix(entry, 1);
             let dim = if endpoint.stale() {
                 Modifier::DIM
             } else {
@@ -826,46 +834,46 @@ fn mobile_items(
             } else {
                 String::new()
             };
+            let icon = status_icon(workspace.agent_status, config.status_indicators);
+            let label_style = Style::default()
+                .fg(foreground)
+                .bg(background)
+                .add_modifier(Modifier::BOLD | dim);
+            let guide_style = Style::default()
+                .fg(palette.overlay0)
+                .bg(background)
+                .add_modifier(dim);
+            // Continuation lines start under the label, after the connector and icon.
+            let label_column =
+                usize::from(display_width(&connector)) + usize::from(display_width(icon)) + 1;
+            let mut label_lines = label_lines.iter();
+            let mut lines = vec![Line::from(vec![
+                Span::styled(connector, guide_style),
+                Span::styled(
+                    icon,
+                    Style::default().fg(status).bg(background).add_modifier(dim),
+                ),
+                Span::styled(" ", Style::default().bg(background)),
+                Span::styled(label_lines.next().cloned().unwrap_or_default(), label_style),
+            ])];
+            lines.extend(label_lines.map(|line| {
+                Line::from(vec![
+                    Span::styled(format!("{detail_prefix:<label_column$}"), guide_style),
+                    Span::styled(line.clone(), label_style),
+                ])
+            }));
+            lines.push(Line::from(Span::styled(
+                crate::ui::truncate_end(
+                    &format!(
+                        "{detail_prefix}{branch} · {}{stale_detail}",
+                        compact_tab_status(endpoint.snapshot, workspace)
+                    ),
+                    usize::from(content_width),
+                ),
+                guide_style,
+            )));
             items.push(MobileItem {
-                lines: vec![
-                    Line::from(vec![
-                        Span::styled(
-                            connector,
-                            Style::default()
-                                .fg(palette.overlay0)
-                                .bg(background)
-                                .add_modifier(dim),
-                        ),
-                        Span::styled(
-                            status_icon(workspace.agent_status, config.status_indicators),
-                            Style::default().fg(status).bg(background).add_modifier(dim),
-                        ),
-                        Span::styled(" ", Style::default().bg(background)),
-                        Span::styled(
-                            crate::ui::truncate_end(
-                                &format!("{} · {name}", endpoint.label),
-                                name_width,
-                            ),
-                            Style::default()
-                                .fg(foreground)
-                                .bg(background)
-                                .add_modifier(Modifier::BOLD | dim),
-                        ),
-                    ]),
-                    Line::from(Span::styled(
-                        crate::ui::truncate_end(
-                            &format!(
-                                "{detail_prefix}{branch} · {}{stale_detail}",
-                                compact_tab_status(endpoint.snapshot, workspace)
-                            ),
-                            usize::from(content_width),
-                        ),
-                        Style::default()
-                            .fg(palette.overlay0)
-                            .bg(background)
-                            .add_modifier(dim),
-                    )),
-                ],
+                lines,
                 background,
                 target: Some(ClientMobileTarget::Workspace {
                     endpoint_id: endpoint.endpoint_id.clone(),
@@ -934,6 +942,60 @@ fn mobile_items(
         });
     }
     items
+}
+
+/// Connector before a mobile space row; mobile rows sit one column further
+/// left than the sidebar.
+fn mobile_space_prefix(entry: &WorkspaceEntry, row_index: usize) -> String {
+    if entry.indented {
+        super::space_list::tree_prefix(entry, row_index).split_off(1)
+    } else {
+        String::from("  ")
+    }
+}
+
+/// Space rows of one machine in the mobile switcher, labels wrapped to the
+/// key's content width.
+pub(super) fn mobile_space_section(
+    key: super::space_layout::SpaceLayoutKey,
+    endpoint_label: &str,
+    snapshot: &ClientShellSnapshot,
+) -> super::space_layout::MobileSection {
+    let no_collapsed_groups = HashSet::new();
+    let view = super::space_list::SpaceListView::new(key.mode, &no_collapsed_groups);
+    let entries = super::space_list::space_entries(snapshot, &view);
+    let labels = entries
+        .iter()
+        .map(|entry| {
+            let Some(workspace) = snapshot.workspaces.get(entry.index) else {
+                return Vec::new();
+            };
+            let name = if entry.worktree_child && !workspace.custom_label {
+                workspace
+                    .branch
+                    .as_deref()
+                    .and_then(|branch| branch.strip_prefix("worktree/").or(Some(branch)))
+                    .unwrap_or(&workspace.label)
+            } else {
+                &workspace.label
+            };
+            let name_width =
+                usize::from(key.content_width.saturating_sub(
+                    display_width(&mobile_space_prefix(entry, 0)).saturating_add(3),
+                ));
+            super::space_layout::wrap_label(
+                &format!("{endpoint_label} · {name}"),
+                name_width,
+                name_width,
+            )
+        })
+        .collect();
+    super::space_layout::MobileSection {
+        key,
+        endpoint_label: endpoint_label.to_owned(),
+        entries,
+        labels,
+    }
 }
 
 impl ClientShellState {

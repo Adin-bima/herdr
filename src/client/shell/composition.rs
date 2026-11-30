@@ -35,6 +35,13 @@ impl ClientShellState {
         } else {
             Rect::new(0, 1, cols, rows.saturating_sub(2))
         };
+        // A resize invalidates pane geometry, not the healthy Local workspace chrome.
+        let local_sidebar = self.snapshot.is_some()
+            && self.endpoints.len() == 1
+            && !self.sidebar_collapsed
+            && layout.sidebar.width > 0
+            && self.endpoint_status(&self.active_endpoint_id) == Some(ClientEndpointStatus::Online);
+        self.refresh_space_sections(sidebar, !local_sidebar);
         let valid_navigation_target = self.mode == ClientShellMode::Navigate
             && self
                 .navigate_workspace_id
@@ -46,14 +53,7 @@ impl ClientShellState {
                     && pending.target.endpoint_id == self.active_endpoint_id
                     && self.navigation_target_valid(&pending.target)
             });
-        // A resize invalidates pane geometry, not the healthy Local workspace chrome.
-        let local_snapshot = self.snapshot.as_deref().filter(|_| {
-            self.endpoints.len() == 1
-                && !self.sidebar_collapsed
-                && layout.sidebar.width > 0
-                && self.endpoint_status(&self.active_endpoint_id)
-                    == Some(ClientEndpointStatus::Online)
-        });
+        let local_snapshot = self.snapshot.as_deref().filter(|_| local_sidebar);
         let search_visible = self.mode == ClientShellMode::Navigate && !self.mobile_layout_active();
         let mut render_state = render::ShellRenderState {
             machine_diagnostics: &self.machine_diagnostics,
@@ -71,6 +71,9 @@ impl ClientShellState {
             sidebar_section_split: self.sidebar_section_split,
             space_list_mode: self.space_list_mode,
             space_search: self.space_search.as_ref().filter(|_| search_visible),
+            space_layout: &self.space_layout,
+            snapshot_epoch: self.snapshot_epoch,
+            active_snapshot_generation: self.active_snapshot_generation,
             tab_drag_insert_index: None,
             selected_workspace_id: self
                 .navigate_workspace_id
@@ -173,16 +176,9 @@ impl ClientShellState {
                 .navigate_workspace_id
                 .as_ref()
                 .is_some_and(|target| self.navigation_target_valid(target));
-        let pending_workspace_highlight =
-            self.pending_workspace_highlight.as_ref().filter(|pending| {
-                self.mode != ClientShellMode::Navigate
-                    && pending.target.endpoint_id == self.active_endpoint_id
-                    && self.navigation_target_valid(&pending.target)
-            });
         if self.snapshot.is_none() || self.pane_surface.is_none() {
             return Some(self.compose_unavailable(cols, rows).into());
         }
-        let snapshot = self.snapshot.as_deref()?;
         // Do not compose a retained surface while waiting for its matching snapshot or
         // connection generation.
         if self.pending_pane_surface.is_some()
@@ -190,11 +186,25 @@ impl ClientShellState {
         {
             return None;
         }
-        let surface = self.pane_surface.as_ref()?;
-        if snapshot.revision != surface.projection_revision {
+        if self.snapshot.as_deref()?.revision != self.pane_surface.as_ref()?.projection_revision {
             return None;
         }
         let layout = self.layout(cols, rows);
+        self.refresh_space_layout(layout.sidebar);
+        if !layout.mobile_header.is_empty()
+            && self.mode == ClientShellMode::Navigate
+            && self.overlay.is_none()
+        {
+            self.refresh_mobile_space_layout(cols.saturating_sub(1));
+        }
+        let pending_workspace_highlight =
+            self.pending_workspace_highlight.as_ref().filter(|pending| {
+                self.mode != ClientShellMode::Navigate
+                    && pending.target.endpoint_id == self.active_endpoint_id
+                    && self.navigation_target_valid(&pending.target)
+            });
+        let snapshot = self.snapshot.as_deref()?;
+        let surface = self.pane_surface.as_ref()?;
         if self.last_tab_bar_width != Some(layout.tab_bar.width) {
             self.last_tab_bar_width = Some(layout.tab_bar.width);
             self.reveal_focused_tab = true;
@@ -235,6 +245,9 @@ impl ClientShellState {
                 sidebar_section_split: self.sidebar_section_split,
                 space_list_mode: self.space_list_mode,
                 space_search: self.space_search.as_ref().filter(|_| search_visible),
+                space_layout: &self.space_layout,
+                snapshot_epoch: self.snapshot_epoch,
+                active_snapshot_generation: self.active_snapshot_generation,
                 tab_drag_insert_index,
                 selected_workspace_id: self
                     .navigate_workspace_id
@@ -618,7 +631,11 @@ impl ClientShellState {
                 &self.endpoints,
                 &self.active_endpoint_id,
                 &self.config,
-                self.space_list_mode,
+                super::mobile::MobileSpaces {
+                    mode: self.space_list_mode,
+                    layout: &self.space_layout,
+                    snapshot_epoch: self.snapshot_epoch,
+                },
                 self.navigate_workspace_id
                     .as_ref()
                     .filter(|_| valid_navigation_target),

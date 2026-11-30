@@ -1,5 +1,8 @@
 use super::render::{display_width, put_right_text, put_text, ShellRenderState};
-use super::space_list::{displayed_space_status, space_entries, SpaceListView};
+use super::space_layout::{
+    machine_sources, resolve_sections, SpaceBody, SpaceLayoutInputs, SpaceSection,
+};
+use super::space_list::SpaceListView;
 use super::*;
 
 fn collapsed_groups_for_endpoint<'a>(
@@ -269,35 +272,6 @@ pub(super) fn render_expanded(
     let filter = state.space_search.and_then(|search| search.filter());
 
     let empty_collapsed_groups = HashSet::new();
-
-    enum Row {
-        Endpoint(usize),
-        Workspace {
-            endpoint: usize,
-            entry: WorkspaceEntry,
-        },
-    }
-    let mut rows = Vec::new();
-    for (endpoint_index, endpoint) in state.endpoints.iter().enumerate() {
-        rows.push(Row::Endpoint(endpoint_index));
-        if state.collapsed_endpoints.contains(&endpoint.endpoint_id) {
-            continue;
-        }
-        if let Some(snapshot) = endpoint.snapshot.as_deref() {
-            let collapsed_groups = collapsed_groups_for_endpoint(state, &endpoint.endpoint_id)
-                .unwrap_or(&empty_collapsed_groups);
-            let view = SpaceListView::new(state.space_list_mode, collapsed_groups)
-                .with_filter(filter.as_deref());
-            rows.extend(
-                space_entries(snapshot, &view)
-                    .into_iter()
-                    .map(|entry| Row::Workspace {
-                        endpoint: endpoint_index,
-                        entry,
-                    }),
-            );
-        }
-    }
     let body = Rect::new(
         workspace_area.x,
         workspace_area.y.saturating_add(WORKSPACE_HEADER_ROWS),
@@ -307,61 +281,72 @@ pub(super) fn render_expanded(
             .saturating_sub(WORKSPACE_HEADER_ROWS + 1),
     );
     hits.workspace_body = body;
-    let row_heights = rows
-        .iter()
-        .map(|row| match row {
-            Row::Endpoint(_) => 1,
-            Row::Workspace { endpoint, entry } => {
-                let endpoint = &state.endpoints[*endpoint];
-                let collapsed_groups = collapsed_groups_for_endpoint(state, &endpoint.endpoint_id)
-                    .unwrap_or(&empty_collapsed_groups);
-                let view = SpaceListView::new(state.space_list_mode, collapsed_groups)
-                    .with_filter(filter.as_deref());
-                endpoint
-                    .snapshot
-                    .as_deref()
-                    .and_then(|snapshot| {
-                        let workspace = snapshot.workspaces.get(entry.index)?;
-                        Some(
-                            super::sidebar::workspace_rows(
-                                workspace,
-                                displayed_space_status(snapshot, entry, &view),
-                                entry,
-                                &config.spaces,
-                            )
-                            .len()
-                            .max(1)
-                            .min(u16::MAX as usize) as u16,
-                        )
-                    })
-                    .unwrap_or(1)
-            }
-        })
-        .collect::<Vec<_>>();
-    let gaps = rows
-        .iter()
-        .enumerate()
-        .map(|(index, row)| match (row, rows.get(index + 1)) {
-            (
-                Row::Workspace { endpoint, .. },
-                Some(Row::Workspace {
-                    endpoint: next_endpoint,
-                    entry,
-                }),
-            ) if endpoint == next_endpoint => u16::from(!entry.indented) * config.spaces.row_gap,
-            _ => 0,
-        })
-        .collect::<Vec<_>>();
+    let sources = machine_sources(
+        state.endpoints,
+        state.collapsed_endpoints,
+        state.collapsed_groups,
+        state.remote_collapsed_groups,
+    );
+    let sections = resolve_sections(
+        state.space_layout,
+        &SpaceLayoutInputs {
+            config,
+            mode: state.space_list_mode,
+            filter: filter.as_deref(),
+            snapshot_epoch: state.snapshot_epoch,
+        },
+        &sources,
+        &SpaceBody {
+            area: body,
+            machines: true,
+            row_gap: config.spaces.row_gap,
+        },
+    );
+
+    enum Row<'a> {
+        Endpoint(usize),
+        Workspace {
+            endpoint: usize,
+            section: &'a SpaceSection,
+            position: usize,
+        },
+    }
+    let mut rows = Vec::new();
+    let mut row_heights = Vec::new();
+    let mut gaps = Vec::new();
+    for (endpoint_index, (endpoint, source)) in state.endpoints.iter().zip(&sources).enumerate() {
+        rows.push(Row::Endpoint(endpoint_index));
+        row_heights.push(1);
+        gaps.push(0);
+        let Some(section) = source
+            .snapshot
+            .and_then(|_| sections.get(&endpoint.endpoint_id))
+        else {
+            continue;
+        };
+        let (section_heights, section_gaps) = section.heights_and_gaps(config.spaces.row_gap);
+        row_heights.extend(section_heights);
+        gaps.extend(section_gaps);
+        rows.extend((0..section.entries.len()).map(|position| Row::Workspace {
+            endpoint: endpoint_index,
+            section,
+            position,
+        }));
+    }
     let reveal_navigation = !body.is_empty() && std::mem::take(state.reveal_navigation_workspace);
     let reveal_focus = !body.is_empty() && std::mem::take(state.reveal_focused_workspace);
     if reveal_navigation || reveal_focus {
         let selected_row = rows.iter().position(|row| match row {
-            Row::Workspace { endpoint, entry } => {
+            Row::Workspace {
+                endpoint,
+                section,
+                position,
+            } => {
                 let endpoint = &state.endpoints[*endpoint];
                 endpoint
                     .snapshot
                     .as_deref()
-                    .and_then(|snapshot| snapshot.workspaces.get(entry.index))
+                    .and_then(|snapshot| snapshot.workspaces.get(section.entries[*position].index))
                     .is_some_and(|workspace| {
                         if reveal_navigation {
                             state.selected_workspace_id.is_some_and(|target| {
@@ -436,11 +421,16 @@ pub(super) fn render_expanded(
                     .saturating_add(1)
                     .saturating_add(gaps.get(row_index).copied().unwrap_or(0));
             }
-            Row::Workspace { endpoint, entry } => {
+            Row::Workspace {
+                endpoint,
+                section,
+                position,
+            } => {
                 let endpoint = &state.endpoints[*endpoint];
                 let Some(snapshot) = endpoint.snapshot.as_deref() else {
                     continue;
                 };
+                let entry = &section.entries[*position];
                 let Some(workspace) = snapshot.workspaces.get(entry.index) else {
                     continue;
                 };
@@ -448,10 +438,8 @@ pub(super) fn render_expanded(
                     .unwrap_or(&empty_collapsed_groups);
                 let view = SpaceListView::new(state.space_list_mode, collapsed_groups)
                     .with_filter(filter.as_deref());
-                let status = displayed_space_status(snapshot, entry, &view);
-                let tokens =
-                    super::sidebar::workspace_rows(workspace, status, entry, &config.spaces);
-                let height = (tokens.len().max(1).min(u16::MAX as usize) as u16).min(body.height);
+                let status = section.statuses[*position];
+                let height = row_heights[row_index].min(body.height);
                 if y.saturating_add(height) > body.bottom() {
                     break;
                 }
@@ -472,7 +460,7 @@ pub(super) fn render_expanded(
                     status,
                     config.status_indicators,
                     entry,
-                    tokens,
+                    &section.rows[*position],
                     endpoint_active && workspace.focused,
                     selected,
                     state.selected_workspace_id.is_some(),

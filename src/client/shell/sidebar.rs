@@ -1,7 +1,7 @@
-use super::super::space_list::{
-    displayed_space_status, space_entries, tree_collapse_key, tree_prefix, SpaceListMode,
-    SpaceListView,
+use super::super::space_layout::{
+    continuation_prefix, resolve_sections, SpaceBody, SpaceLayoutInputs, SpaceRow, SpaceSource,
 };
+use super::super::space_list::{tree_collapse_key, tree_prefix, SpaceListMode, SpaceListView};
 use super::*;
 use ratatui::{
     text::Line,
@@ -370,7 +370,6 @@ pub(crate) fn render_sidebar(
     let filter = state.space_search.and_then(|search| search.filter());
     let view = SpaceListView::new(state.space_list_mode, state.collapsed_groups)
         .with_filter(filter.as_deref());
-    let entries = space_entries(snapshot, &view);
     let body = Rect::new(
         workspace_area.x,
         workspace_area.y.saturating_add(WORKSPACE_HEADER_ROWS),
@@ -380,35 +379,32 @@ pub(crate) fn render_sidebar(
             .saturating_sub(WORKSPACE_HEADER_ROWS + 1),
     );
     hits.workspace_body = body;
-    let row_heights = entries
-        .iter()
-        .map(|entry| {
-            snapshot
-                .workspaces
-                .get(entry.index)
-                .map(|workspace| {
-                    workspace_rows(
-                        workspace,
-                        displayed_space_status(snapshot, entry, &view),
-                        entry,
-                        &config.spaces,
-                    )
-                    .len()
-                    .max(1)
-                    .min(u16::MAX as usize) as u16
-                })
-                .unwrap_or(1)
-        })
-        .collect::<Vec<_>>();
-    let gaps = entries
-        .iter()
-        .enumerate()
-        .map(|(index, _)| {
-            entries
-                .get(index + 1)
-                .map_or(0, |next| u16::from(!next.indented) * config.spaces.row_gap)
-        })
-        .collect::<Vec<_>>();
+    let source = SpaceSource {
+        endpoint_id: state.active_endpoint_id,
+        snapshot: Some(snapshot),
+        generation: state.active_snapshot_generation,
+        collapsed_groups: state.collapsed_groups,
+    };
+    let sections = resolve_sections(
+        state.space_layout,
+        &SpaceLayoutInputs {
+            config,
+            mode: state.space_list_mode,
+            filter: filter.as_deref(),
+            snapshot_epoch: state.snapshot_epoch,
+        },
+        std::slice::from_ref(&source),
+        &SpaceBody {
+            area: body,
+            machines: false,
+            row_gap: config.spaces.row_gap,
+        },
+    );
+    let section = sections.get(state.active_endpoint_id);
+    let entries = section.map_or(&[][..], |section| &section.entries[..]);
+    let (row_heights, gaps) = section
+        .map(|section| section.heights_and_gaps(config.spaces.row_gap))
+        .unwrap_or_default();
     let mut metrics = super::scroll::list_scroll_metrics(
         &row_heights,
         &gaps,
@@ -447,9 +443,11 @@ pub(crate) fn render_sidebar(
         let Some(workspace) = snapshot.workspaces.get(entry.index) else {
             continue;
         };
-        let status = displayed_space_status(snapshot, entry, &view);
-        let rows = workspace_rows(workspace, status, entry, &config.spaces);
-        let row_height = (rows.len().max(1).min(u16::MAX as usize) as u16).min(body.height);
+        let Some(section) = section else {
+            break;
+        };
+        let status = section.statuses[entry_position];
+        let row_height = row_heights[entry_position].min(body.height);
         if y.saturating_add(row_height) > body.bottom() {
             break;
         }
@@ -471,7 +469,7 @@ pub(crate) fn render_sidebar(
             status,
             config.status_indicators,
             entry,
-            rows,
+            &section.rows[entry_position],
             workspace.focused,
             selected,
             state.selected_workspace_id.is_some(),
@@ -487,10 +485,7 @@ pub(crate) fn render_sidebar(
             indented: entry.indented,
             group_toggle,
         });
-        let gap = entries
-            .get(entry_position + 1)
-            .map_or(0, |next| u16::from(!next.indented) * config.spaces.row_gap);
-        y = y.saturating_add(row_height + gap);
+        y = y.saturating_add(row_height + gaps[entry_position]);
     }
 
     if show_scrollbar {
@@ -829,7 +824,7 @@ pub(in crate::client::shell) fn render_workspace_rows(
     status: crate::api::schema::AgentStatus,
     indicators: crate::config::StatusIndicatorStyle,
     entry: &WorkspaceEntry,
-    rows: Vec<Vec<crate::ui::ResolvedToken>>,
+    rows: &[SpaceRow],
     focused: bool,
     selected: bool,
     navigating: bool,
@@ -842,7 +837,17 @@ pub(in crate::client::shell) fn render_workspace_rows(
             break;
         }
         let mut x = area.x;
-        if entry.indented {
+        if row.indent > 0 {
+            x = put_segment(
+                buffer,
+                x,
+                y,
+                area.right(),
+                &continuation_prefix(entry),
+                Style::default().fg(palette.overlay0),
+            )
+            .saturating_add(row.indent);
+        } else if entry.indented {
             x = put_segment(
                 buffer,
                 x,
@@ -880,7 +885,7 @@ pub(in crate::client::shell) fn render_workspace_rows(
             palette.overlay0
         });
         let spans = crate::ui::resolved_token_spans(
-            row,
+            &row.tokens,
             (
                 status_icon(status, indicators),
                 Style::default().fg(status_color(status, palette)),

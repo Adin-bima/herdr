@@ -882,6 +882,9 @@ pub(crate) struct ClientShellState {
     pub(super) space_list_mode: super::space_list::SpaceListMode,
     pub(super) space_list_mode_manual: bool,
     pub(super) space_search: Option<super::space_search::SpaceSearch>,
+    pub(super) space_layout: super::space_layout::SpaceLayoutCache,
+    /// Counts snapshot replacements and in-place snapshot edits; keys the space layout cache.
+    pub(super) snapshot_epoch: u64,
     pub(super) last_sidebar_divider_click: Option<std::time::Instant>,
     pub(super) chrome_drag: Option<ClientChromeDrag>,
     pub(super) workspace_press: Option<ClientWorkspacePress>,
@@ -1093,6 +1096,8 @@ impl ClientShellState {
             space_list_mode: preferences.space_list_mode.unwrap_or_default(),
             space_list_mode_manual: preferences.space_list_mode.is_some(),
             space_search: None,
+            space_layout: Default::default(),
+            snapshot_epoch: 0,
             last_sidebar_divider_click: None,
             chrome_drag: None,
             workspace_press: None,
@@ -1650,6 +1655,7 @@ impl ClientShellState {
             }
         }
         self.snapshot = Some(snapshot);
+        self.snapshot_epoch = self.snapshot_epoch.wrapping_add(1);
         self.reconcile_pending_workspace_highlight();
         let pending_surface = self.pending_pane_surface.take();
         if let Some(surface) = pending_surface {

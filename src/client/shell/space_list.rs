@@ -91,44 +91,64 @@ pub(super) fn tree_collapse_key(workspace_id: &str) -> String {
     format!("tree:{workspace_id}")
 }
 
+#[cfg(test)]
 pub(super) fn displayed_space_status(
     snapshot: &ClientShellSnapshot,
     entry: &WorkspaceEntry,
     view: &SpaceListView<'_>,
 ) -> AgentStatus {
-    let Some(workspace) = snapshot.workspaces.get(entry.index) else {
-        return AgentStatus::Unknown;
-    };
-    match view.mode {
-        SpaceListMode::List => super::render::sidebar::displayed_workspace_status(
-            snapshot,
-            workspace,
-            if view.filter.is_some() {
-                &NO_COLLAPSED_GROUPS
-            } else {
-                view.collapsed_groups
-            },
-        ),
-        SpaceListMode::Tree if entry.tree_toggle == Some(true) => {
-            let children = TreeLinks::new(snapshot).children;
-            let mut visited = HashSet::from([entry.index]);
-            let mut pending = vec![entry.index];
-            let mut status = workspace.agent_status;
-            while let Some(node) = pending.pop() {
-                for &child in &children[node] {
-                    if visited.insert(child) {
-                        let candidate = snapshot.workspaces[child].agent_status;
-                        if super::status_priority(candidate) > super::status_priority(status) {
-                            status = candidate;
+    displayed_space_statuses(snapshot, std::slice::from_ref(entry), view)[0]
+}
+
+/// Status shown on each entry's row. A collapsed tree parent shows the most
+/// urgent status in its subtree; the tree links are built at most once.
+pub(super) fn displayed_space_statuses(
+    snapshot: &ClientShellSnapshot,
+    entries: &[WorkspaceEntry],
+    view: &SpaceListView<'_>,
+) -> Vec<AgentStatus> {
+    let mut children = None;
+    entries
+        .iter()
+        .map(|entry| {
+            let Some(workspace) = snapshot.workspaces.get(entry.index) else {
+                return AgentStatus::Unknown;
+            };
+            match view.mode {
+                SpaceListMode::List => super::render::sidebar::displayed_workspace_status(
+                    snapshot,
+                    workspace,
+                    if view.filter.is_some() {
+                        &NO_COLLAPSED_GROUPS
+                    } else {
+                        view.collapsed_groups
+                    },
+                ),
+                SpaceListMode::Tree if entry.tree_toggle == Some(true) => {
+                    let children: &Vec<Vec<usize>> =
+                        children.get_or_insert_with(|| TreeLinks::new(snapshot).children);
+                    let mut visited = HashSet::from([entry.index]);
+                    let mut pending = vec![entry.index];
+                    let mut status = workspace.agent_status;
+                    while let Some(node) = pending.pop() {
+                        for &child in &children[node] {
+                            if visited.insert(child) {
+                                let candidate = snapshot.workspaces[child].agent_status;
+                                if super::status_priority(candidate)
+                                    > super::status_priority(status)
+                                {
+                                    status = candidate;
+                                }
+                                pending.push(child);
+                            }
                         }
-                        pending.push(child);
                     }
+                    status
                 }
+                SpaceListMode::Tree => workspace.agent_status,
             }
-            status
-        }
-        SpaceListMode::Tree => workspace.agent_status,
-    }
+        })
+        .collect()
 }
 
 /// Connector text drawn before a nested workspace row. Root rows get none.

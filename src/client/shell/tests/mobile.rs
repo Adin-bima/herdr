@@ -672,3 +672,53 @@ fn mobile_switcher_scroll_close_and_width_transition_clear_mobile_hits() {
     assert!(state.hits.mobile_close.is_empty());
     assert!(state.hits.mobile_targets.is_empty());
 }
+
+#[test]
+fn mobile_switcher_wraps_long_workspace_label() {
+    let mut projected = snapshot();
+    projected.workspaces[0].label =
+        "wave reviewer MED-6620 orchestrator follow-up for the mobile switcher".into();
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(projected));
+    state.set_pane_surface(surface());
+    state.mode = ClientShellMode::Navigate;
+    let frame = state.compose(44, 30).expect("mobile switcher");
+    let rows = frame
+        .cells
+        .chunks(frame.width as usize)
+        .map(|row| {
+            row.iter()
+                .map(|cell| cell.symbol.as_str())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>();
+    let rect = state
+        .hits
+        .mobile_targets
+        .iter()
+        .find_map(|(rect, target)| {
+            matches!(target, ClientMobileTarget::Workspace { workspace_id, .. } if workspace_id == "ws_1")
+                .then_some(*rect)
+        })
+        .expect("workspace target");
+    assert!(
+        rect.height > 2,
+        "wrapped label rows plus detail row: {rect:?}"
+    );
+    let item = rows[usize::from(rect.y)..usize::from(rect.bottom())].join(" ");
+    assert!(!item.contains('…'), "{item}");
+    for fragment in [
+        "Local",
+        "wave",
+        "orchestrator",
+        "mobile",
+        "switcher",
+        "main",
+    ] {
+        assert!(item.contains(fragment), "{fragment} in {item}");
+    }
+    let computations = state.space_layout.computations;
+    state.compose(44, 30).expect("unchanged mobile switcher");
+    assert_eq!(state.space_layout.computations, computations);
+    assert_eq!(super::space_layout::uncached_builds(), 0);
+}
