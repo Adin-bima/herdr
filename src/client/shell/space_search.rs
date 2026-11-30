@@ -77,8 +77,10 @@ impl ClientShellState {
         let Some(search) = self.space_search.as_mut() else {
             return false;
         };
+        // Keys the editor does not take (Tab, F-keys, chords) are swallowed so
+        // they cannot reach navigate bindings while search is open.
         let Some(content_changed) = search.query.handle_key(key) else {
-            return false;
+            return true;
         };
         if content_changed {
             self.navigate_workspace_id = None;

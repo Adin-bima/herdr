@@ -1315,3 +1315,21 @@ fn header_pieces_never_overlap_at_narrow_widths() {
     assert_eq!(hits.space_mode_toggle, Rect::default());
     assert_ne!(hits.space_search, Rect::default());
 }
+
+#[test]
+fn unhandled_keys_stay_inside_open_search() {
+    let mut state = search_state(super::space_list::SpaceListMode::List);
+    enter_navigation(&mut state);
+    preview_key(&mut state, b"/");
+    type_search(&mut state, "wave");
+    for bytes in [&b"\t"[..], b"\x1b[Z", b"\x1b[5~", b"\x1bOP", b"\x1ba"] {
+        let outcome = state.handle_input_bytes(bytes);
+        assert!(
+            outcome.actions.is_empty() && outcome.requests.is_empty(),
+            "{bytes:?}"
+        );
+        assert!(state.space_search.is_some(), "{bytes:?}");
+        assert_eq!(state.mode, ClientShellMode::Navigate, "{bytes:?}");
+    }
+    assert_eq!(state.space_search.as_ref().unwrap().query.as_str(), "wave");
+}
