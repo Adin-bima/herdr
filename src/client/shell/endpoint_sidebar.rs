@@ -25,7 +25,20 @@ pub(super) fn render_collapsed(
 ) {
     let palette = &config.palette;
     super::render::render_sidebar_background(buffer, area, palette);
-    let (workspace_area, divider_y, detail_area) = super::sidebar::collapsed_sidebar_sections(area);
+    let super::sidebar::CollapsedSidebarSections {
+        session,
+        workspaces: workspace_area,
+        divider_y,
+        detail: detail_area,
+    } = super::sidebar::collapsed_sidebar_sections(area);
+    super::session_switcher::render_collapsed_session_button(
+        buffer,
+        session,
+        area.right(),
+        state.session_menu_open,
+        config,
+        hits,
+    );
     let mut total_rows = 0usize;
     let mut selected_row = None;
     let reveal = std::mem::take(state.reveal_navigation_workspace);

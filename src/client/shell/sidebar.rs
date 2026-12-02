@@ -29,24 +29,43 @@ pub(in crate::client::shell) fn workspace_active_background(
     }
 }
 
-pub(in crate::client::shell) fn collapsed_sidebar_sections(
-    area: Rect,
-) -> (Rect, Option<u16>, Rect) {
+/// Sections of the collapsed strip, top to bottom.
+pub(in crate::client::shell) struct CollapsedSidebarSections {
+    /// Top row holding the `⇄` session button.
+    pub(in crate::client::shell) session: Rect,
+    pub(in crate::client::shell) workspaces: Rect,
+    pub(in crate::client::shell) divider_y: Option<u16>,
+    pub(in crate::client::shell) detail: Rect,
+}
+
+pub(in crate::client::shell) fn collapsed_sidebar_sections(area: Rect) -> CollapsedSidebarSections {
     let content = Rect::new(area.x, area.y, area.width.saturating_sub(1), area.height);
+    let mut sections = CollapsedSidebarSections {
+        session: Rect::default(),
+        workspaces: Rect::default(),
+        divider_y: None,
+        detail: Rect::default(),
+    };
     if content.is_empty() {
-        return (Rect::default(), None, Rect::default());
+        return sections;
     }
+    let content = if content.height >= 2 {
+        sections.session = Rect::new(content.x, content.y, content.width, 1);
+        Rect::new(content.x, content.y + 1, content.width, content.height - 1)
+    } else {
+        content
+    };
     if content.height < 7 {
-        return (content, None, Rect::default());
+        sections.workspaces = content;
+        return sections;
     }
     let workspace_height = content.height.div_ceil(2);
     let divider_y = content.y + workspace_height;
     let detail_height = content.height.saturating_sub(workspace_height + 1);
-    (
-        Rect::new(content.x, content.y, content.width, workspace_height),
-        Some(divider_y),
-        Rect::new(content.x, divider_y + 1, content.width, detail_height),
-    )
+    sections.workspaces = Rect::new(content.x, content.y, content.width, workspace_height);
+    sections.divider_y = Some(divider_y);
+    sections.detail = Rect::new(content.x, divider_y + 1, content.width, detail_height);
+    sections
 }
 
 pub(crate) fn render_collapsed_sidebar(
@@ -56,13 +75,27 @@ pub(crate) fn render_collapsed_sidebar(
     snapshot: &ClientShellSnapshot,
     config: &ClientShellConfig,
     selected_workspace_id: Option<&str>,
+    session_menu_open: bool,
     hits: &mut ShellHitMap,
 ) {
     let palette = &config.palette;
     let selection_background = workspace_selection_background(palette);
     let active_background = workspace_active_background(palette, selected_workspace_id.is_some());
     render_sidebar_background(buffer, area, palette);
-    let (workspace_area, divider_y, detail_area) = collapsed_sidebar_sections(area);
+    let CollapsedSidebarSections {
+        session,
+        workspaces: workspace_area,
+        divider_y,
+        detail: detail_area,
+    } = collapsed_sidebar_sections(area);
+    super::super::session_switcher::render_collapsed_session_button(
+        buffer,
+        session,
+        area.right(),
+        session_menu_open,
+        config,
+        hits,
+    );
     for (index, workspace) in snapshot
         .workspaces
         .iter()

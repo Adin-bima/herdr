@@ -304,3 +304,231 @@ fn machine_catalog_changes_keep_local_session_endpoints() {
         vec![ClientEndpointId::Local, ClientEndpointId::Ssh(profile.id)]
     );
 }
+
+fn long_entries() -> Vec<ClientSessionEntry> {
+    ["bukumed-23-nov", "klicker-23-nov", "donny-gate"]
+        .into_iter()
+        .map(|name| ClientSessionEntry {
+            name: name.into(),
+            running: true,
+            unavailable: false,
+        })
+        .collect()
+}
+
+fn switch_session_binding(state: &mut ClientShellState) {
+    let mut outcome = ClientShellInput::default();
+    state.record_binding(
+        crate::input::KeybindMatch::Action(crate::input::KeybindAction::SwitchSession),
+        &mut outcome,
+    );
+    assert_eq!(
+        state.take_session_requests(),
+        vec![ClientSessionRequest::List]
+    );
+}
+
+fn session_menu_origin(state: &ClientShellState) -> (u16, u16) {
+    let Some(ClientShellOverlay::SessionMenu(menu)) = state.overlay.as_ref() else {
+        panic!("session menu should be open");
+    };
+    (menu.x, menu.y)
+}
+
+fn collapsed_shell() -> ClientShellState {
+    let mut state = shell();
+    state.sidebar_collapsed = true;
+    state.compose(100, 28).expect("collapsed frame");
+    state
+}
+
+#[test]
+fn collapsed_sidebar_starts_with_a_session_button() {
+    let mut state = collapsed_shell();
+    let frame = state.compose(100, 28).expect("frame");
+    let rows = frame_rows(&frame);
+    let button = state.hits.session_switcher;
+    assert_eq!(button.y, 0);
+    assert_eq!(button.height, 1);
+    let sidebar = state.layout(100, 28).sidebar;
+    assert!(button.right() <= sidebar.right());
+    let strip = rows[0]
+        .chars()
+        .take(usize::from(sidebar.width))
+        .collect::<String>();
+    assert_eq!(strip.trim_end_matches(['│', ' ']).trim(), "⇄", "{strip:?}");
+    // Space rows start below the button.
+    assert!(!state.hits.workspaces.is_empty());
+    assert!(state.hits.workspaces.iter().all(|hit| hit.rect.y >= 1));
+}
+
+#[test]
+fn collapsed_session_button_opens_the_dropdown_next_to_the_strip() {
+    let mut state = collapsed_shell();
+    let button = state.hits.session_switcher;
+    click(&mut state, button);
+    assert_eq!(
+        state.take_session_requests(),
+        vec![ClientSessionRequest::List]
+    );
+    assert!(state.receive_session_list(Ok(entries())));
+    let sidebar = state.layout(100, 28).sidebar;
+    assert_eq!(session_menu_origin(&state), (sidebar.right(), button.y));
+    let frame = state.compose(100, 28).expect("frame");
+    let text = frame_rows(&frame).join("\n");
+    assert!(text.contains("+ new session..."), "{text}");
+    // The strip stays visible beside the dropdown.
+    assert!(menu_row(&state, 0).x > sidebar.right());
+    // Clicking the button again closes it.
+    click(&mut state, button);
+    assert!(state.overlay.is_none());
+}
+
+#[test]
+fn switch_session_binding_anchors_next_to_the_collapsed_strip() {
+    let mut state = collapsed_shell();
+    switch_session_binding(&mut state);
+    assert!(state.receive_session_list(Ok(entries())));
+    let sidebar = state.layout(100, 28).sidebar;
+    assert_eq!(session_menu_origin(&state), (sidebar.right(), 0));
+}
+
+#[test]
+fn collapsed_multi_machine_sidebar_has_the_session_button_too() {
+    let mut state = shell();
+    let profile = SavedSshEndpoint::new("Build", "build", "main").unwrap();
+    state.set_endpoint_catalog(std::slice::from_ref(&profile));
+    state.sidebar_collapsed = true;
+    state.compose(100, 28).expect("frame");
+    assert!(!state.hits.machines.is_empty());
+    let button = state.hits.session_switcher;
+    assert_eq!((button.y, button.height), (0, 1));
+    assert!(state.hits.machines.iter().all(|hit| hit.rect.y >= 1));
+    switch_session_binding(&mut state);
+    assert!(state.receive_session_list(Ok(entries())));
+    let sidebar = state.layout(100, 28).sidebar;
+    assert_eq!(session_menu_origin(&state), (sidebar.right(), 0));
+}
+
+fn mobile_shell(cols: u16) -> ClientShellState {
+    let mut state = shell();
+    state.mode = ClientShellMode::Navigate;
+    state.compose(cols, 30).expect("mobile switcher");
+    state
+}
+
+fn mobile_session_target(state: &ClientShellState) -> Rect {
+    state
+        .hits
+        .mobile_targets
+        .iter()
+        .find_map(|(rect, target)| (*target == ClientMobileTarget::Session).then_some(*rect))
+        .expect("mobile session row")
+}
+
+#[test]
+fn mobile_switcher_shows_the_session_row_above_the_spaces_list() {
+    let mut state = mobile_shell(44);
+    let frame = state.compose(44, 30).expect("frame");
+    let rows = frame_rows(&frame);
+    let session = mobile_session_target(&state);
+    let new_workspace = state
+        .hits
+        .mobile_targets
+        .iter()
+        .find_map(|(rect, target)| (*target == ClientMobileTarget::NewWorkspace).then_some(*rect))
+        .expect("new workspace row");
+    assert_eq!(session.y + 1, new_workspace.y);
+    assert!(rows[usize::from(session.y) - 1].contains("spaces"));
+    let row = &rows[usize::from(session.y)];
+    assert!(row.contains("⇄ bukumed ▾"), "{row:?}");
+    assert!(!row.contains('…'));
+}
+
+#[test]
+fn mobile_session_row_clips_a_long_name_and_keeps_the_caret() {
+    let mut state = shell();
+    state.set_home_session_name("a-very-long-session-name-for-a-phone");
+    state.mode = ClientShellMode::Navigate;
+    let frame = state.compose(24, 30).expect("narrow mobile");
+    let session = mobile_session_target(&state);
+    let row = frame_rows(&frame)[usize::from(session.y)].clone();
+    assert!(row.contains('⇄'), "{row:?}");
+    assert!(row.trim_end().ends_with('▾'), "{row:?}");
+    assert!(!row.contains('…'));
+}
+
+#[test]
+fn tapping_the_mobile_session_row_opens_the_dropdown_under_it() {
+    let mut state = mobile_shell(44);
+    let session = mobile_session_target(&state);
+    click(&mut state, session);
+    assert_eq!(
+        state.take_session_requests(),
+        vec![ClientSessionRequest::List]
+    );
+    assert!(state.receive_session_list(Ok(entries())));
+    assert_eq!(session_menu_origin(&state), (session.x, session.bottom()));
+    assert_eq!(state.mode, ClientShellMode::Navigate);
+    let frame = state.compose(44, 30).expect("frame");
+    let text = frame_rows(&frame).join("\n");
+    // The switcher stays behind the dropdown.
+    assert!(text.contains("⇄ bukumed ▴"), "{text}");
+    assert!(text.contains("settings"), "{text}");
+    assert!(text.contains("+ new session..."), "{text}");
+    let donny = menu_row(&state, 1);
+    assert!(donny.right() <= 44);
+    click(&mut state, donny);
+    assert_eq!(
+        state.take_session_requests(),
+        vec![ClientSessionRequest::Switch("donny".into())]
+    );
+}
+
+#[test]
+fn dismissing_the_mobile_dropdown_returns_to_the_switcher() {
+    let mut state = mobile_shell(44);
+    let session = mobile_session_target(&state);
+    click(&mut state, session);
+    state.take_session_requests();
+    assert!(state.receive_session_list(Ok(entries())));
+    state.compose(44, 30).expect("frame");
+    click(&mut state, Rect::new(2, 28, 1, 1));
+    assert!(state.overlay.is_none());
+    assert_eq!(state.mode, ClientShellMode::Navigate);
+    state.compose(44, 30).expect("frame");
+    mobile_session_target(&state);
+}
+
+#[test]
+fn mobile_dropdown_fits_a_narrow_screen() {
+    let mut state = mobile_shell(24);
+    let session = mobile_session_target(&state);
+    click(&mut state, session);
+    state.take_session_requests();
+    assert!(state.receive_session_list(Ok(long_entries())));
+    let frame = state.compose(24, 30).expect("frame");
+    let rows = frame_rows(&frame);
+    for index in 0..4 {
+        let row = menu_row(&state, index);
+        assert!(row.x >= 1 && row.right() <= 23, "{row:?}");
+    }
+    let text = rows.join("\n");
+    // Names stay whole; the status column gives way first.
+    for name in ["bukumed-23-nov", "klicker-23-nov", "donny-gate"] {
+        assert!(text.contains(name), "{text}");
+    }
+    assert!(!text.contains('…'));
+}
+
+#[test]
+fn switch_session_binding_on_mobile_anchors_under_the_header() {
+    let mut state = shell();
+    state.compose(44, 30).expect("mobile terminal");
+    switch_session_binding(&mut state);
+    assert!(state.receive_session_list(Ok(entries())));
+    let header = state.layout(44, 30).mobile_header;
+    assert_eq!(session_menu_origin(&state), (header.x, header.bottom()));
+    let frame = state.compose(44, 30).expect("frame");
+    assert!(frame_rows(&frame).join("\n").contains("+ new session..."));
+}
