@@ -1,0 +1,784 @@
+use super::*;
+use crate::input::TerminalKey;
+use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use super::super::file_viewer::{content_from_bytes, ViewerContent, VIEWER_MAX_BYTES};
+use super::super::files_actions::FileMenuTarget;
+use super::super::files_panel::{
+    read_dir_listing_capped, relative_path, search_matches, tree_rows, walk_files, FileList,
+    FileRowKind, FilesFocus, SearchEntry,
+};
+
+static NEXT_DIR: AtomicU64 = AtomicU64::new(1);
+
+/// A scratch directory removed on drop.
+struct TempTree(PathBuf);
+
+impl TempTree {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "herdr-files-panel-{}-{}",
+            std::process::id(),
+            NEXT_DIR.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).expect("temp tree");
+        Self(path.canonicalize().expect("canonical temp tree"))
+    }
+
+    fn file(&self, rel: &str, content: &str) -> PathBuf {
+        let path = self.0.join(rel);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("parent dir");
+        std::fs::write(&path, content).expect("write file");
+        path
+    }
+
+    fn dir(&self, rel: &str) -> PathBuf {
+        let path = self.0.join(rel);
+        std::fs::create_dir_all(&path).expect("dir");
+        path
+    }
+}
+
+impl Drop for TempTree {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(unix)]
+fn symlink(target: &Path, link: &Path) {
+    std::os::unix::fs::symlink(target, link).expect("symlink");
+}
+
+fn key(code: KeyCode, modifiers: KeyModifiers) -> RawInputEvent {
+    RawInputEvent::Key(TerminalKey::new(code, modifiers))
+}
+
+fn mouse(kind: MouseEventKind, column: u16, row: u16) -> RawInputEvent {
+    RawInputEvent::Mouse(MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: KeyModifiers::empty(),
+    })
+}
+
+fn snapshot_at(cwd: &Path) -> ClientShellSnapshot {
+    let mut projected = snapshot();
+    let cwd = cwd.display().to_string();
+    projected.workspaces[0].new_workspace_cwd = cwd.clone();
+    projected.panes[0].cwd = Some(cwd.clone());
+    projected.panes[0].foreground_cwd = Some(cwd);
+    projected
+}
+
+fn agent(pane_id: &str, workspace_id: &str, name: &str) -> ClientShellAgent {
+    ClientShellAgent {
+        pane_id: pane_id.into(),
+        workspace_id: workspace_id.into(),
+        tab_id: "tab_1".into(),
+        name: None,
+        display_agent: Some(name.into()),
+        agent: Some(name.into()),
+        title: None,
+        terminal_title: None,
+        terminal_title_stripped: None,
+        agent_status: AgentStatus::Idle,
+        state_change_seq: 0,
+        state_labels: Vec::new(),
+        tokens: Vec::new(),
+        focused: false,
+    }
+}
+
+fn open_state(cwd: &Path) -> ClientShellState {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot_at(cwd)));
+    state.set_pane_surface(surface());
+    let mut outcome = ClientShellInput::default();
+    state.set_files_open(true, &mut outcome);
+    state.set_pane_surface(surface());
+    state
+}
+
+fn row_index(state: &ClientShellState, name: &str) -> usize {
+    state
+        .files
+        .rows()
+        .iter()
+        .position(|row| row.entry().is_some_and(|entry| entry.name == name))
+        .unwrap_or_else(|| panic!("row {name}"))
+}
+
+fn wait_for_search(state: &mut ClientShellState) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while state.files.search.walking() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "search walk timed out"
+        );
+        state.tick_files(std::time::Instant::now());
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+fn type_search(state: &mut ClientShellState, query: &str) {
+    state.files.focus = Some(FilesFocus::Search);
+    for ch in query.chars() {
+        state.handle_raw_events(vec![key(KeyCode::Char(ch), KeyModifiers::NONE)]);
+    }
+    wait_for_search(state);
+}
+
+#[test]
+fn toggle_files_is_prefix_e_and_edit_scrollback_moves_to_shift_e() {
+    let config = Config::default();
+    assert!(config.collect_diagnostics().is_empty());
+    let keybinds = config.keybinds();
+    assert!(matches!(
+        crate::input::resolve_prefix_binding(
+            &keybinds,
+            &TerminalKey::new(KeyCode::Char('e'), KeyModifiers::NONE)
+        ),
+        Some(crate::input::KeybindMatch::Action(
+            crate::input::KeybindAction::ToggleFiles
+        ))
+    ));
+    assert!(matches!(
+        crate::input::resolve_prefix_binding(
+            &keybinds,
+            &TerminalKey::new(KeyCode::Char('e'), KeyModifiers::SHIFT)
+        ),
+        Some(crate::input::KeybindMatch::Action(
+            crate::input::KeybindAction::EditScrollback
+        ))
+    ));
+}
+
+#[test]
+fn panel_starts_closed_and_the_binding_opens_it_on_the_right() {
+    let tree = TempTree::new();
+    tree.file("main.rs", "fn main() {}\n");
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot_at(&tree.0)));
+    state.set_pane_surface(surface());
+    assert!(!state.files.open);
+    let closed = state.layout(120, 30);
+    assert!(closed.files_panel.is_empty());
+    assert!(!closed.files_toggle.is_empty());
+    assert_eq!(closed.files_toggle.right(), 120);
+
+    let mut outcome = ClientShellInput::default();
+    state.record_binding(
+        crate::input::KeybindMatch::Action(crate::input::KeybindAction::ToggleFiles),
+        &mut outcome,
+    );
+    assert!(outcome.resize && outcome.repaint);
+    assert!(state.files.open);
+    assert_eq!(state.files.focus, Some(FilesFocus::Tree));
+    let open = state.layout(120, 30);
+    assert_eq!(open.files_panel.right(), 120);
+    assert_eq!(open.files_panel.width, state.files.width);
+    assert_eq!(
+        open.pane_surface.right(),
+        open.files_panel.x,
+        "the panel takes the pane surface's right columns"
+    );
+    assert_eq!(
+        state.files.root_path(),
+        Some(tree.0.as_path()),
+        "root is the pane cwd"
+    );
+    state.set_pane_surface(surface());
+    let frame = state.compose(120, 30).expect("frame");
+    let rows = frame_rows(&frame);
+    assert!(rows.iter().any(|row| row.contains("Files")));
+    assert!(rows.iter().any(|row| row.contains("search files")));
+    assert!(rows.iter().any(|row| row.contains("main.rs")));
+}
+
+#[test]
+fn clicking_the_tab_bar_toggle_opens_and_closes_the_panel() {
+    let tree = TempTree::new();
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot_at(&tree.0)));
+    state.set_pane_surface(surface());
+    state.compose(120, 30).expect("frame");
+    let toggle = state.files.hits.toggle;
+    assert!(!toggle.is_empty());
+    state.handle_raw_events(vec![mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        toggle.x + 1,
+        toggle.y,
+    )]);
+    assert!(state.files.open);
+    state.set_pane_surface(surface());
+    state.compose(120, 30).expect("frame");
+    let toggle = state.files.hits.toggle;
+    state.handle_raw_events(vec![mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        toggle.x + 1,
+        toggle.y,
+    )]);
+    assert!(!state.files.open);
+}
+
+#[test]
+fn panel_open_and_width_persist_in_preferences() {
+    let tree = TempTree::new();
+    let path = tree.0.join("prefs.json");
+    let config = ClientShellConfig::from_config(&Config::default()).with_preferences_path(path);
+    let mut state = ClientShellState::new(config);
+    state.set_snapshot(Box::new(snapshot_at(&tree.0)));
+    state.set_pane_surface(surface());
+    let mut outcome = ClientShellInput::default();
+    state.set_files_open(true, &mut outcome);
+    state.set_pane_surface(surface());
+    state.compose(120, 30).expect("frame");
+    let border = state.files.hits.border;
+    state.handle_raw_events(vec![
+        mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            border.x,
+            border.y + 3,
+        ),
+        mouse(
+            MouseEventKind::Drag(MouseButton::Left),
+            border.x - 8,
+            border.y + 3,
+        ),
+        mouse(
+            MouseEventKind::Up(MouseButton::Left),
+            border.x - 8,
+            border.y + 3,
+        ),
+    ]);
+    let width = state.files.width;
+    assert_eq!(width, 32 + 8);
+    let saved = super::super::preferences::load(&tree.0.join("prefs.json")).expect("saved");
+    assert_eq!(saved.files_open, Some(true));
+    assert_eq!(saved.files_width, Some(width));
+    let restored = ClientShellState::new(
+        ClientShellConfig::from_config(&Config::default())
+            .with_preferences_path(tree.0.join("prefs.json")),
+    );
+    assert!(restored.files.open);
+    assert_eq!(restored.files.width, width);
+}
+
+#[test]
+fn worktree_space_roots_at_its_checkout() {
+    let tree = TempTree::new();
+    tree.dir("checkout/.git");
+    let nested = tree.dir("checkout/src/deep");
+    let mut projected = snapshot_at(&nested);
+    projected.workspaces[0].worktree = Some(ClientShellWorktree {
+        key: "repo".into(),
+        label: "repo".into(),
+        is_linked_worktree: true,
+    });
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(projected));
+    let mut outcome = ClientShellInput::default();
+    state.set_files_open(true, &mut outcome);
+    assert_eq!(
+        state.files.root_path(),
+        Some(tree.0.join("checkout").as_path())
+    );
+    // A plain space roots at the pane cwd instead.
+    state.set_snapshot(Box::new({
+        let mut plain = snapshot_at(&nested);
+        plain.revision = 2;
+        plain
+    }));
+    assert_eq!(state.files.root_path(), Some(nested.as_path()));
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinks_show_targets_broken_links_are_red_and_loops_stop() {
+    let tree = TempTree::new();
+    tree.file("real/inner.txt", "x");
+    tree.file(".hidden", "x");
+    symlink(&tree.0.join("real"), &tree.0.join("linkdir"));
+    symlink(&tree.0.join("missing"), &tree.0.join("broken"));
+    symlink(&tree.0, &tree.0.join("real/up"));
+    let mut state = open_state(&tree.0);
+    let rows = state.files.rows();
+    let broken = rows
+        .iter()
+        .filter_map(|row| row.entry())
+        .find(|entry| entry.name == "broken")
+        .expect("broken row");
+    assert!(broken.broken && !broken.openable());
+    let linkdir = rows
+        .iter()
+        .filter_map(|row| row.entry())
+        .find(|entry| entry.name == "linkdir")
+        .expect("dir link");
+    assert!(linkdir.is_dir());
+
+    // Expanding a directory symlink lists it; a link back to an ancestor stops.
+    let index = row_index(&state, "linkdir");
+    state.files.selected = index;
+    state.handle_raw_events(vec![key(KeyCode::Enter, KeyModifiers::NONE)]);
+    let up_index = state
+        .files
+        .rows()
+        .iter()
+        .position(|row| row.entry().is_some_and(|entry| entry.name == "up"))
+        .expect("up link inside linkdir");
+    state.files.selected = up_index;
+    state.handle_raw_events(vec![key(KeyCode::Enter, KeyModifiers::NONE)]);
+    let up_row = state.files.rows()[up_index].clone();
+    assert!(matches!(
+        up_row.kind,
+        FileRowKind::Entry {
+            looped: true,
+            expanded: false,
+            ..
+        }
+    ));
+
+    let frame = state.compose(140, 30).expect("frame");
+    let panel = state.files.hits.panel;
+    let rows_text = frame_rows(&frame);
+    assert!(rows_text.iter().any(|row| row.contains("linkdir → ")));
+    let buffer = frame.to_ratatui_buffer().expect("buffer");
+    let position = cell_symbol_position(&frame, panel, "broken");
+    assert_eq!(buffer[position].fg, state.config.palette.red);
+    let position = cell_symbol_position(&frame, panel, ".hidden");
+    assert_eq!(buffer[position].fg, state.config.palette.overlay0);
+    assert!(rows_text.iter().any(|row| row.contains("↻ up")));
+}
+
+#[test]
+fn big_directories_are_capped_with_a_more_row() {
+    let tree = TempTree::new();
+    for index in 0..5 {
+        tree.file(&format!("f{index}.txt"), "x");
+    }
+    let listing = read_dir_listing_capped(&tree.0, 3);
+    assert_eq!(listing.entries.len(), 3);
+    assert_eq!(listing.more, 2);
+    let mut listings = std::collections::HashMap::new();
+    listings.insert(tree.0.clone(), listing);
+    let rows = tree_rows(&tree.0, &listings, &Default::default());
+    assert_eq!(
+        rows.last().map(|row| &row.kind),
+        Some(&FileRowKind::More(2))
+    );
+}
+
+#[test]
+fn enter_opens_a_read_only_viewer_between_panes_and_tree() {
+    let tree = TempTree::new();
+    tree.file("notes.txt", "one\n\ttwo\nthree\n");
+    let mut state = open_state(&tree.0);
+    state.files.selected = row_index(&state, "notes.txt");
+    state.handle_raw_events(vec![key(KeyCode::Enter, KeyModifiers::NONE)]);
+    let viewer = state.files.viewer.as_ref().expect("viewer");
+    assert_eq!(
+        viewer.content,
+        ViewerContent::Lines(vec!["one".into(), "    two".into(), "three".into()])
+    );
+    assert_eq!(state.files.focus, Some(FilesFocus::Viewer));
+    let layout = state.layout(140, 30);
+    assert_eq!(layout.file_viewer.right(), layout.files_panel.x);
+    assert_eq!(layout.pane_surface.right(), layout.file_viewer.x);
+    state.set_pane_surface(surface());
+    let frame = state.compose(140, 30).expect("frame");
+    let rows = frame_rows(&frame);
+    assert!(rows.iter().any(|row| row.contains("1 one")));
+    assert!(rows.iter().any(|row| row.contains("3 three")));
+    // Esc closes the viewer and gives the pane its columns back.
+    state.handle_raw_events(vec![key(KeyCode::Esc, KeyModifiers::NONE)]);
+    assert!(state.files.viewer.is_none());
+    assert!(state.layout(140, 30).file_viewer.is_empty());
+}
+
+#[test]
+fn binary_and_large_files_show_a_notice() {
+    assert!(matches!(
+        content_from_bytes(b"abc\0def"),
+        ViewerContent::Notice(notice) if notice.contains("binary")
+    ));
+    let large = vec![b'a'; usize::try_from(VIEWER_MAX_BYTES).unwrap() + 1];
+    assert!(matches!(
+        content_from_bytes(&large),
+        ViewerContent::Notice(notice) if notice.contains("larger")
+    ));
+}
+
+fn viewer_state(tree: &TempTree) -> ClientShellState {
+    let lines = (1..=30)
+        .map(|line| format!("line {line}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    tree.file("src/main.rs", &lines);
+    let mut projected = snapshot_at(&tree.0);
+    projected.agents = vec![
+        agent("pane_2", "ws_1", "codex"),
+        agent("pane_3", "ws_1", "claude"),
+        agent("pane_9", "ws_other", "pi"),
+    ];
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(projected));
+    state.set_pane_surface(surface());
+    let mut outcome = ClientShellInput::default();
+    state.set_files_open(true, &mut outcome);
+    state.files.selected = row_index(&state, "src");
+    state.handle_raw_events(vec![key(KeyCode::Enter, KeyModifiers::NONE)]);
+    state.files.selected = row_index(&state, "main.rs");
+    state.handle_raw_events(vec![key(KeyCode::Enter, KeyModifiers::NONE)]);
+    state.set_pane_surface(surface());
+    state.compose(160, 40).expect("frame");
+    state
+}
+
+#[test]
+fn shift_arrows_select_whole_lines() {
+    let tree = TempTree::new();
+    let mut state = viewer_state(&tree);
+    for _ in 0..12 {
+        state.handle_raw_events(vec![key(KeyCode::Down, KeyModifiers::NONE)]);
+    }
+    state.handle_raw_events(vec![key(KeyCode::Down, KeyModifiers::SHIFT)]);
+    let viewer = state.files.viewer.as_ref().expect("viewer");
+    assert_eq!(viewer.selection(), Some((12, 13)));
+    assert_eq!(viewer.mention_fragment(), "#L13-14");
+}
+
+#[test]
+fn mouse_drag_selects_lines_and_mention_pastes_without_enter() {
+    let tree = TempTree::new();
+    let mut state = viewer_state(&tree);
+    // Pane 3 was focused last, so it is offered first.
+    let mut focused = state.snapshot.as_deref().expect("snapshot").clone();
+    focused.revision = 2;
+    focused.focused_pane_id = Some("pane_2".into());
+    state.set_snapshot(Box::new(focused.clone()));
+    focused.revision = 3;
+    focused.focused_pane_id = Some("pane_3".into());
+    state.set_snapshot(Box::new(focused.clone()));
+    focused.revision = 4;
+    focused.focused_pane_id = Some("pane_1".into());
+    state.set_snapshot(Box::new(focused));
+    state.set_pane_surface(PaneSurfaceFrame {
+        projection_revision: 4,
+        ..surface()
+    });
+    state.compose(160, 40).expect("frame");
+
+    let body = state.files.hits.viewer_body;
+    assert!(!body.is_empty());
+    let x = body.x + 4;
+    state.handle_raw_events(vec![
+        mouse(MouseEventKind::Down(MouseButton::Left), x, body.y + 12),
+        mouse(MouseEventKind::Drag(MouseButton::Left), x, body.y + 13),
+        mouse(MouseEventKind::Up(MouseButton::Left), x, body.y + 13),
+    ]);
+    assert_eq!(
+        state
+            .files
+            .viewer
+            .as_ref()
+            .and_then(|viewer| viewer.selection()),
+        Some((12, 13))
+    );
+    state.handle_raw_events(vec![mouse(
+        MouseEventKind::Down(MouseButton::Right),
+        x,
+        body.y + 12,
+    )]);
+    let Some(ClientShellOverlay::ContextMenu(menu)) = state.overlay.as_ref() else {
+        panic!("files context menu");
+    };
+    let labels = menu
+        .items()
+        .iter()
+        .map(|item| item.label.to_string())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        labels,
+        [
+            "Mention to agent ▸",
+            "Copy path",
+            "Copy relative path",
+            "Open in file manager",
+            "Open with default app"
+        ]
+    );
+    let mut outcome = ClientShellInput::default();
+    state.activate_context_menu_item(0, &mut outcome);
+    let Some(ClientShellOverlay::ContextMenu(menu)) = state.overlay.as_ref() else {
+        panic!("agent submenu");
+    };
+    let labels = menu
+        .items()
+        .iter()
+        .map(|item| item.label.to_string())
+        .collect::<Vec<_>>();
+    assert_eq!(labels, ["claude · tab 1", "codex · tab 1"]);
+    let mut outcome = ClientShellInput::default();
+    state.activate_context_menu_item(0, &mut outcome);
+    assert!(state.overlay.is_none());
+    let pasted = outcome
+        .requests
+        .iter()
+        .find_map(|request| match request {
+            ClientMessage::ClientShellPaneInput { pane_id, events } => {
+                Some((pane_id.clone(), events.clone()))
+            }
+            _ => None,
+        })
+        .expect("paste request");
+    assert_eq!(pasted.0, "pane_3");
+    assert_eq!(
+        pasted.1,
+        [ClientPaneInputEvent::Paste("@src/main.rs#L13-14".into())]
+    );
+    assert_eq!(state.files.focus, None);
+}
+
+#[test]
+fn single_line_and_whole_file_mentions() {
+    let target = FileMenuTarget {
+        path: "/repo/src/main.rs".into(),
+        rel: "src/main.rs".into(),
+        is_dir: false,
+        openable: true,
+        lines: Some((12, 12)),
+        workspace_id: None,
+        agents: None,
+    };
+    assert_eq!(target.mention_text(), "@src/main.rs#L13");
+    let whole = FileMenuTarget {
+        lines: None,
+        ..target
+    };
+    assert_eq!(whole.mention_text(), "@src/main.rs");
+    assert_eq!(
+        relative_path(Some(Path::new("/repo")), Path::new("/repo/src/main.rs")),
+        "src/main.rs"
+    );
+    assert_eq!(
+        relative_path(Some(Path::new("/repo")), Path::new("/elsewhere/x")),
+        "/elsewhere/x"
+    );
+}
+
+#[test]
+fn tree_menu_copies_paths_and_opens_with_the_desktop() {
+    let tree = TempTree::new();
+    let file = tree.file("docs/readme.md", "hi");
+    let mut state = open_state(&tree.0);
+    state.files.selected = row_index(&state, "docs");
+    state.handle_raw_events(vec![key(KeyCode::Enter, KeyModifiers::NONE)]);
+    state.compose(140, 30).expect("frame");
+    let index = row_index(&state, "readme.md");
+    let rect = state
+        .files
+        .hits
+        .rows
+        .iter()
+        .find(|(_, row)| *row == index)
+        .expect("readme row")
+        .0;
+    let open_menu = |state: &mut ClientShellState| {
+        state.handle_raw_events(vec![mouse(
+            MouseEventKind::Down(MouseButton::Right),
+            rect.x + 4,
+            rect.y,
+        )]);
+    };
+    let actions = |state: &mut ClientShellState, item: usize| {
+        let mut outcome = ClientShellInput::default();
+        state.activate_context_menu_item(item, &mut outcome);
+        outcome.actions
+    };
+    open_menu(&mut state);
+    assert!(matches!(
+        actions(&mut state, 1).as_slice(),
+        [ClientShellAction::ClipboardWriteWithNotice { bytes, .. }]
+            if bytes == file.display().to_string().as_bytes()
+    ));
+    open_menu(&mut state);
+    assert!(matches!(
+        actions(&mut state, 2).as_slice(),
+        [ClientShellAction::ClipboardWriteWithNotice { bytes, .. }] if bytes == b"docs/readme.md"
+    ));
+    open_menu(&mut state);
+    assert!(matches!(
+        actions(&mut state, 3).as_slice(),
+        [ClientShellAction::OpenLocalPath(path)] if path == &tree.0.join("docs")
+    ));
+    open_menu(&mut state);
+    assert!(matches!(
+        actions(&mut state, 4).as_slice(),
+        [ClientShellAction::OpenLocalPath(path)] if path == &file
+    ));
+}
+
+#[test]
+fn remote_endpoints_show_a_local_only_notice() {
+    let tree = TempTree::new();
+    let mut state = open_state(&tree.0);
+    let layout = state.layout(120, 30);
+    let mut buffer = Buffer::empty(Rect::new(0, 0, 120, 30));
+    super::super::files_render::render_files_columns(
+        &mut buffer,
+        &layout,
+        &mut state.files,
+        false,
+        &state.config.palette,
+    );
+    let text = (0..30)
+        .map(|y| {
+            (0..120)
+                .map(|x| buffer[(x, y)].symbol().to_owned())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>();
+    assert!(text.iter().any(|row| row.contains("files are local only")));
+    assert!(state.files.hits.rows.is_empty());
+}
+
+fn list(rels: &[&str]) -> FileList {
+    FileList {
+        entries: rels
+            .iter()
+            .map(|rel| SearchEntry {
+                rel: (*rel).into(),
+                is_dir: false,
+            })
+            .collect(),
+        truncated: false,
+    }
+}
+
+#[test]
+fn search_matches_names_and_path_segments_case_insensitively() {
+    let files = list(&[
+        "src/client/shell/sidebar.rs",
+        "src/client/shell/agent_sidebar.rs",
+        "docs/Sidebar.md",
+        "src/main.rs",
+    ]);
+    let rels = |query: &str| {
+        search_matches(&files, query, 50)
+            .into_iter()
+            .map(|hit| files.entries[hit.index].rel.as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(rels("shell/side"), ["src/client/shell/sidebar.rs"]);
+    assert_eq!(
+        rels("SIDEBAR"),
+        [
+            "docs/Sidebar.md",
+            "src/client/shell/sidebar.rs",
+            "src/client/shell/agent_sidebar.rs"
+        ]
+    );
+    assert_eq!(rels("client")[0], "src/client/shell/sidebar.rs");
+    assert!(rels("nothing").is_empty());
+    let hit = search_matches(&files, "main", 50)[0];
+    assert_eq!(hit.range, Some((4, 8)));
+}
+
+#[test]
+fn search_walk_skips_build_dirs_caps_and_does_not_follow_links() {
+    let tree = TempTree::new();
+    tree.file("src/lib.rs", "x");
+    tree.file(".git/HEAD", "x");
+    tree.file("node_modules/pkg/index.js", "x");
+    tree.file("target/debug/out", "x");
+    tree.file(".worktrees/feat/a.rs", "x");
+    #[cfg(unix)]
+    symlink(&tree.0.join("src"), &tree.0.join("srclink"));
+    let walked = walk_files(&tree.0, 100);
+    let rels = walked
+        .entries
+        .iter()
+        .map(|entry| entry.rel.as_str())
+        .collect::<Vec<_>>();
+    assert!(rels.contains(&"src"));
+    assert!(rels.contains(&"src/lib.rs"));
+    for skipped in [".git", "node_modules", "target", ".worktrees"] {
+        assert!(
+            !rels.iter().any(|rel| rel.starts_with(skipped)),
+            "{skipped} walked: {rels:?}"
+        );
+    }
+    #[cfg(unix)]
+    {
+        assert!(rels.contains(&"srclink"));
+        assert!(!rels.contains(&"srclink/lib.rs"));
+    }
+    assert!(!walked.truncated);
+    let capped = walk_files(&tree.0, 2);
+    assert_eq!(capped.entries.len(), 2);
+    assert!(capped.truncated);
+}
+
+#[test]
+fn search_results_open_files_in_the_viewer_and_reveal_dirs() {
+    let tree = TempTree::new();
+    tree.file("src/client/shell/sidebar.rs", "fn sidebar() {}\n");
+    tree.file("node_modules/shell/sidebar.js", "x");
+    let mut state = open_state(&tree.0);
+    // Clicking the always-visible field focuses it.
+    state.compose(140, 30).expect("frame");
+    let search = state.files.hits.search;
+    state.files.focus = None;
+    state.handle_raw_events(vec![mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        search.x + 4,
+        search.y,
+    )]);
+    assert_eq!(state.files.focus, Some(FilesFocus::Search));
+    type_search(&mut state, "shell/side");
+    let results = (0..state.files.search.results.len())
+        .filter_map(|index| state.files.search.result_entry(index))
+        .map(|entry| entry.rel.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(results, ["src/client/shell/sidebar.rs"]);
+    state.set_pane_surface(surface());
+    let frame = state.compose(140, 30).expect("frame");
+    assert!(frame_rows(&frame)
+        .iter()
+        .any(|row| row.contains("src/client/shell/sidebar.rs")));
+    state.handle_raw_events(vec![key(KeyCode::Enter, KeyModifiers::NONE)]);
+    let viewer = state.files.viewer.as_ref().expect("viewer from search");
+    assert_eq!(viewer.path, tree.0.join("src/client/shell/sidebar.rs"));
+
+    // A directory result clears the search and reveals it in the tree.
+    state.files.focus = Some(FilesFocus::Search);
+    state.handle_raw_events(vec![key(KeyCode::Esc, KeyModifiers::NONE)]);
+    assert!(!state.files.search.active());
+    type_search(&mut state, "client");
+    state.handle_raw_events(vec![key(KeyCode::Enter, KeyModifiers::NONE)]);
+    assert!(!state.files.search.active());
+    assert!(state.files.expanded.contains(&tree.0.join("src/client")));
+    let selected = state.files.rows()[state.files.selected].clone();
+    assert_eq!(
+        selected.entry().map(|entry| entry.name.as_str()),
+        Some("client")
+    );
+}
+
+#[test]
+fn panel_keys_do_not_reach_the_pane_and_esc_returns_focus() {
+    let tree = TempTree::new();
+    tree.file("a.txt", "x");
+    let mut state = open_state(&tree.0);
+    let outcome = state.handle_raw_events(vec![key(KeyCode::Char('j'), KeyModifiers::NONE)]);
+    assert!(outcome.requests.is_empty());
+    state.handle_raw_events(vec![key(KeyCode::Esc, KeyModifiers::NONE)]);
+    assert_eq!(state.files.focus, None);
+    let outcome = state.handle_raw_events(vec![key(KeyCode::Char('j'), KeyModifiers::NONE)]);
+    assert!(!outcome.requests.is_empty(), "the pane gets keys again");
+}
