@@ -345,6 +345,7 @@ pub(super) fn render_shell(
         hits.agent_mode_toggle = Rect::default();
         hits.agent_search = Rect::default();
         hits.agent_tree_toggles.clear();
+        hits.endpoint_agent_tree_toggles.clear();
         hits.new_workspace = Rect::default();
         hits.machines.clear();
         hits.workspaces.clear();

@@ -1,4 +1,5 @@
 use super::*;
+use crate::client::endpoint::{ClientEndpointId, ClientEndpointStatus};
 use crate::client::shell::agent_tree::{agent_panel_entries, AgentPanelEntry, AgentPanelMode};
 
 fn agent(pane_id: &str, workspace_id: &str, name: &str) -> ClientShellAgent {
@@ -383,4 +384,240 @@ fn agent_panel_entries_are_cached_until_an_input_changes() {
     state.refresh_agent_panel();
     state.refresh_agent_panel();
     assert_eq!(state.agent_panel_cache.computations, built + 3);
+}
+
+// Multi-machine agents panel: the same toggle, tree and search per machine.
+
+fn build_profile() -> crate::client::endpoint::SavedSshEndpoint {
+    crate::client::endpoint::SavedSshEndpoint {
+        id: crate::client::endpoint::ProfileId::parse("0123456789abcdef0123456789abcdef").unwrap(),
+        label: "Build".into(),
+        target: "dev@build.example".into(),
+        session: "agents".into(),
+        enabled: true,
+    }
+}
+
+/// Remote wave: w12 -> w21 and w21 -> w22 -> w24 (a different tree than the
+/// local one), agents named `r-*`, pane ids colliding with the local ones.
+fn remote_wave_snapshot() -> ClientShellSnapshot {
+    let mut projected = wave_snapshot();
+    projected.boot_id = "remote-boot".into();
+    projected.workspace_parents.clear();
+    for (child, parent) in [("ws_21", "ws_12"), ("ws_22", "ws_21"), ("ws_24", "ws_22")] {
+        projected
+            .workspace_parents
+            .insert(child.into(), parent.into());
+    }
+    for agent in &mut projected.agents {
+        agent.name = agent.name.as_ref().map(|name| format!("r-{name}"));
+    }
+    projected
+}
+
+fn machines_state(mode: AgentPanelMode) -> (ClientShellState, ClientEndpointId) {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.agent_panel_mode = mode;
+    let profile = build_profile();
+    let remote = ClientEndpointId::Ssh(profile.id.clone());
+    state.set_endpoint_catalog(&[profile]);
+    state.set_endpoint_status(&remote, ClientEndpointStatus::Online);
+    state.set_snapshot(Box::new(wave_snapshot()));
+    state.set_pane_surface(surface());
+    state.set_endpoint_snapshot(&remote, Box::new(remote_wave_snapshot()));
+    assert!(state.multi_endpoint_active());
+    state.compose(100, 60).unwrap();
+    (state, remote)
+}
+
+fn endpoint_agent_hits(state: &mut ClientShellState) -> Vec<(ClientEndpointId, String)> {
+    state.compose(100, 60).unwrap();
+    state
+        .hits
+        .endpoint_agents
+        .iter()
+        .map(|(_, endpoint_id, pane_id)| (endpoint_id.clone(), pane_id.clone()))
+        .collect()
+}
+
+fn qualified(endpoint_id: &ClientEndpointId, panes: &[&str]) -> Vec<(ClientEndpointId, String)> {
+    panes
+        .iter()
+        .map(|pane_id| (endpoint_id.clone(), (*pane_id).to_owned()))
+        .collect()
+}
+
+#[test]
+fn machines_panel_tree_follows_each_machines_own_space_tree() {
+    let (mut state, remote) = machines_state(AgentPanelMode::Tree);
+    let frame = state.compose(100, 60).unwrap();
+    let text = frame_rows(&frame).join("\n");
+    assert!(text.contains("├─"), "{text}");
+    assert!(text.contains("└─"), "{text}");
+    assert!(!text.contains('…'), "{text}");
+    let mut expected = qualified(
+        &ClientEndpointId::Local,
+        &["pane_12", "pane_21", "pane_24", "pane_22"],
+    );
+    expected.extend(qualified(
+        &remote,
+        &["pane_12", "pane_21", "pane_22", "pane_24"],
+    ));
+    assert_eq!(endpoint_agent_hits(&mut state), expected);
+    // One toggle per parent row, two parents locally and three remotely.
+    assert_eq!(state.hits.endpoint_agent_tree_toggles.len(), 5);
+}
+
+#[test]
+fn machines_panel_header_toggle_and_search_field_are_drawn() {
+    let (mut state, _) = machines_state(AgentPanelMode::List);
+    let frame = state.compose(100, 60).unwrap();
+    let text = frame_rows(&frame).join("\n");
+    assert!(text.contains("▾ list"), "{text}");
+    assert!(text.contains("search agents"), "{text}");
+    assert!(!text.contains('…'), "{text}");
+    let toggle = state.hits.agent_mode_toggle;
+    click(&mut state, toggle);
+    assert_eq!(state.agent_panel_mode, AgentPanelMode::Tree);
+    let frame = state.compose(100, 60).unwrap();
+    assert!(frame_rows(&frame).join("\n").contains("▾ tree"));
+    assert_eq!(endpoint_agent_hits(&mut state).len(), 8);
+}
+
+#[test]
+fn machines_panel_tree_toggle_collapses_only_that_machines_row() {
+    let (mut state, remote) = machines_state(AgentPanelMode::Tree);
+    let toggle = state
+        .hits
+        .endpoint_agent_tree_toggles
+        .iter()
+        .find(|(_, endpoint_id, pane_id)| endpoint_id == &remote && pane_id == "pane_12")
+        .map(|(rect, _, _)| *rect)
+        .expect("remote parent toggle");
+    let outcome = click(&mut state, toggle);
+    assert!(
+        outcome.actions.is_empty(),
+        "toggle does not focus the agent"
+    );
+    let mut expected = qualified(
+        &ClientEndpointId::Local,
+        &["pane_12", "pane_21", "pane_24", "pane_22"],
+    );
+    expected.extend(qualified(&remote, &["pane_12"]));
+    assert_eq!(endpoint_agent_hits(&mut state), expected);
+    let toggle = state
+        .hits
+        .endpoint_agent_tree_toggles
+        .iter()
+        .find(|(_, endpoint_id, _)| endpoint_id == &remote)
+        .map(|(rect, _, _)| *rect)
+        .unwrap();
+    click(&mut state, toggle);
+    assert_eq!(endpoint_agent_hits(&mut state).len(), 8);
+}
+
+#[test]
+fn machines_panel_search_filters_across_machines_and_enter_focuses_remote() {
+    let (mut state, remote) = machines_state(AgentPanelMode::List);
+    let hit = state.hits.agent_search;
+    click(&mut state, hit);
+    assert_eq!(state.mode, ClientShellMode::Navigate);
+    assert!(state.agent_search.is_some());
+    type_text(&mut state, "worker");
+    let hits = endpoint_agent_hits(&mut state);
+    assert_eq!(hits.len(), 4, "{hits:?}");
+    assert!(hits
+        .iter()
+        .all(|(_, pane_id)| pane_id == "pane_21" || pane_id == "pane_22"));
+    for _ in 0.."worker".len() {
+        state.handle_input_bytes(&[0x7f]);
+    }
+    type_text(&mut state, "r-worker-a");
+    assert_eq!(
+        endpoint_agent_hits(&mut state),
+        qualified(&remote, &["pane_21"])
+    );
+    let outcome = state.handle_input_bytes(b"\r");
+    assert!(
+        outcome.actions.iter().any(|action| matches!(
+            action,
+            ClientShellAction::ActivateEndpoint {
+                endpoint_id,
+                target: Some(ClientEndpointFocusTarget::Pane(pane_id)),
+            } if endpoint_id == &remote && pane_id == "pane_21"
+        )),
+        "{:?}",
+        outcome.actions
+    );
+    assert!(state.agent_search.is_none());
+    assert_ne!(state.mode, ClientShellMode::Navigate);
+}
+
+#[test]
+fn machines_panel_tree_search_keeps_dimmed_ancestors_per_machine() {
+    let (mut state, remote) = machines_state(AgentPanelMode::Tree);
+    let hit = state.hits.agent_search;
+    click(&mut state, hit);
+    type_text(&mut state, "r-sub");
+    assert_eq!(
+        endpoint_agent_hits(&mut state),
+        qualified(&remote, &["pane_12", "pane_21", "pane_22", "pane_24"])
+    );
+    let search = state.agent_search.as_ref().unwrap();
+    assert_eq!(search.selected.as_deref(), Some("pane_24"));
+    assert_eq!(search.selected_endpoint.as_ref(), Some(&remote));
+    type_text(&mut state, "zz");
+    assert!(endpoint_agent_hits(&mut state).is_empty());
+    let frame = state.compose(100, 60).unwrap();
+    assert!(frame_rows(&frame).join("\n").contains("no match"));
+}
+
+#[test]
+fn machines_panel_hides_a_connecting_session() {
+    let (mut state, _) = machines_state(AgentPanelMode::Tree);
+    let target = ClientEndpointId::LocalSession("donny".into());
+    state.add_local_session_endpoint(target.clone());
+    let mut donny = wave_snapshot();
+    donny.boot_id = "donny-boot".into();
+    for agent in &mut donny.agents {
+        agent.name = Some("donny-agent".into());
+    }
+    state.cache_endpoint_snapshot_inactive_for_generation(&target, 2, Box::new(donny));
+    state.set_endpoint_status(&target, ClientEndpointStatus::Online);
+    assert!(endpoint_agent_hits(&mut state)
+        .iter()
+        .all(|(endpoint_id, _)| endpoint_id != &target));
+    let hit = state.hits.agent_search;
+    click(&mut state, hit);
+    type_text(&mut state, "donny");
+    assert!(endpoint_agent_hits(&mut state).is_empty());
+    assert!(state.agent_search.as_ref().unwrap().selected.is_none());
+}
+
+#[test]
+fn machines_panel_entries_are_cached_until_an_input_changes() {
+    let (mut state, remote) = machines_state(AgentPanelMode::Tree);
+    let built = state.agent_panel_cache.computations;
+    let uncached = super::space_layout::uncached_builds();
+    state.compose(100, 60).unwrap();
+    state.compose(100, 60).unwrap();
+    assert_eq!(state.agent_panel_cache.computations, built);
+    assert_eq!(super::space_layout::uncached_builds(), uncached);
+
+    let toggle = state
+        .hits
+        .endpoint_agent_tree_toggles
+        .iter()
+        .find(|(_, endpoint_id, _)| endpoint_id == &remote)
+        .map(|(rect, _, _)| *rect)
+        .unwrap();
+    click(&mut state, toggle);
+    state.compose(100, 60).unwrap();
+    state.compose(100, 60).unwrap();
+    assert_eq!(
+        state.agent_panel_cache.computations,
+        built + 1,
+        "only the remote machine rebuilds"
+    );
+    assert_eq!(super::space_layout::uncached_builds(), uncached);
 }

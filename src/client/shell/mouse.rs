@@ -2195,6 +2195,16 @@ impl ClientShellState {
                     self.tab_press = Some(tab_press);
                     return;
                 }
+                let endpoint_agent_tree_toggle = self
+                    .hits
+                    .endpoint_agent_tree_toggles
+                    .iter()
+                    .find(|(rect, _, _)| super::contains(*rect, point))
+                    .map(|(_, endpoint_id, pane_id)| (endpoint_id.clone(), pane_id.clone()));
+                if let Some((endpoint_id, pane_id)) = endpoint_agent_tree_toggle {
+                    self.toggle_endpoint_agent_tree_row(&endpoint_id, &pane_id, outcome);
+                    return;
+                }
                 if self.handle_endpoint_agent_click(point, outcome) {
                     return;
                 }

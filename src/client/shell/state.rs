@@ -110,6 +110,8 @@ pub(super) struct ShellHitMap {
     pub(super) agent_search: Rect,
     /// Collapse toggles of agent tree rows, keyed by pane id.
     pub(super) agent_tree_toggles: Vec<(Rect, String)>,
+    /// Collapse toggles of multi-machine agent tree rows.
+    pub(super) endpoint_agent_tree_toggles: Vec<(Rect, ClientEndpointId, String)>,
     pub(super) session_switcher: Rect,
     pub(super) sidebar_divider: Rect,
     pub(super) sidebar_section_divider: Rect,
@@ -920,6 +922,8 @@ pub(crate) struct ClientShellState {
     pub(super) agent_search: Option<super::agent_tree::AgentSearch>,
     /// Pane ids of collapsed agent tree rows.
     pub(super) agent_tree_collapsed: HashSet<String>,
+    /// Collapsed rows of each machine's tree in the multi-machine agents panel.
+    pub(super) endpoint_agent_tree_collapsed: HashMap<ClientEndpointId, HashSet<String>>,
     pub(super) agent_panel_cache: super::agent_tree::AgentPanelCache,
     pub(super) files: super::files_panel::FilesPanel,
     /// Counts snapshot replacements and in-place snapshot edits; keys the space layout cache.
@@ -1141,6 +1145,7 @@ impl ClientShellState {
             agent_panel_mode_manual: preferences.agent_panel_mode.is_some(),
             agent_search: None,
             agent_tree_collapsed: HashSet::new(),
+            endpoint_agent_tree_collapsed: HashMap::new(),
             agent_panel_cache: Default::default(),
             files: super::files_panel::FilesPanel::new(
                 preferences.files_open,
