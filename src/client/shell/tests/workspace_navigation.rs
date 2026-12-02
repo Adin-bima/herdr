@@ -1443,6 +1443,9 @@ fn deep_tree_labels_are_never_cut_in_default_or_narrow_sidebar() {
                         .collect::<String>()
                 })
                 .collect::<String>();
+            // Tree guides (│ under an expanded parent's dot) may sit beside
+            // wrapped label rows; they are not label text.
+            let drawn: String = drawn.chars().filter(|ch| *ch != '│').collect();
             assert!(
                 without_whitespace(&drawn).contains(&without_whitespace(label)),
                 "width {sidebar_width}, entry {position}: {drawn:?}"

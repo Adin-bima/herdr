@@ -158,7 +158,9 @@ pub(super) fn tree_prefix(entry: &WorkspaceEntry, row_index: usize) -> String {
     if entry.depth == 0 {
         return String::new();
     }
-    let mut prefix = String::from("   ");
+    // One leading cell puts each connector directly under its parent's status
+    // dot (roots draw the dot at column 1); every level is 3 cells wide.
+    let mut prefix = String::from(" ");
     for level in 0..u32::from(entry.depth - 1) {
         prefix.push_str(if entry.guides & (1 << level) != 0 {
             "│  "
@@ -169,8 +171,8 @@ pub(super) fn tree_prefix(entry: &WorkspaceEntry, row_index: usize) -> String {
     prefix.push_str(match (row_index == 0, entry.last_child) {
         (true, true) => "└─ ",
         (true, false) => "├─ ",
-        (false, true) => "     ",
-        (false, false) => "│    ",
+        (false, true) => "   ",
+        (false, false) => "│  ",
     });
     prefix
 }
@@ -545,7 +547,7 @@ mod tests {
         let capped = with_drawn_depth(&entry, 3);
         assert_eq!(capped.depth, 3);
         assert_eq!(capped.guides, 1 << 1);
-        assert_eq!(tree_prefix(&capped, 0), "      │  ├─ ");
+        assert_eq!(tree_prefix(&capped, 0), "    │  ├─ ");
         entry.guides = 1;
         assert_eq!(with_drawn_depth(&entry, 3).guides, 1);
         assert_eq!(with_drawn_depth(&entry, 0).depth, 1);
@@ -594,15 +596,15 @@ mod tests {
     }
 
     #[test]
-    fn tree_prefix_reproduces_legacy_worktree_connectors() {
+    fn tree_prefix_puts_connectors_under_parent_dot() {
         let mut entry = WorkspaceEntry::flat(0);
         entry.indented = true;
         entry.depth = 1;
-        assert_eq!(tree_prefix(&entry, 0), "   ├─ ");
-        assert_eq!(tree_prefix(&entry, 1), "   │    ");
+        assert_eq!(tree_prefix(&entry, 0), " ├─ ");
+        assert_eq!(tree_prefix(&entry, 1), " │  ");
         entry.last_child = true;
-        assert_eq!(tree_prefix(&entry, 0), "   └─ ");
-        assert_eq!(tree_prefix(&entry, 1), "        ");
+        assert_eq!(tree_prefix(&entry, 0), " └─ ");
+        assert_eq!(tree_prefix(&entry, 1), "    ");
         assert_eq!(tree_prefix(&WorkspaceEntry::flat(0), 0), "");
     }
 
@@ -613,9 +615,9 @@ mod tests {
         entry.depth = 2;
         entry.guides = 1;
         entry.last_child = true;
-        assert_eq!(tree_prefix(&entry, 0), "   │  └─ ");
-        assert_eq!(tree_prefix(&entry, 1), "   │       ");
+        assert_eq!(tree_prefix(&entry, 0), " │  └─ ");
+        assert_eq!(tree_prefix(&entry, 1), " │     ");
         entry.guides = 0;
-        assert_eq!(tree_prefix(&entry, 0), "      └─ ");
+        assert_eq!(tree_prefix(&entry, 0), "    └─ ");
     }
 }

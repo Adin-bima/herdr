@@ -291,9 +291,12 @@ fn build_section(
 /// columns in a row `row_width` wide, when the label starts `label_offset`
 /// columns after the first-row prefix.
 pub(super) fn max_drawn_depth(row_width: usize, label_offset: usize) -> u8 {
-    // A nested first-row prefix is one level wider than its depth.
-    let levels = row_width.saturating_sub(label_offset + MIN_LABEL_WIDTH) / TREE_LEVEL_WIDTH;
-    u8::try_from(levels.saturating_sub(1)).unwrap_or(u8::MAX)
+    // A nested first-row prefix is one lead cell plus one level per depth.
+    let levels = row_width
+        .saturating_sub(label_offset + MIN_LABEL_WIDTH)
+        .saturating_sub(1)
+        / TREE_LEVEL_WIDTH;
+    u8::try_from(levels).unwrap_or(u8::MAX)
 }
 
 /// Widest column, counted from the first-row prefix, at which a label line
