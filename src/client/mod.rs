@@ -32,6 +32,7 @@ mod input;
 mod loop_config;
 mod notifications;
 pub(crate) mod session_picker;
+mod session_switch;
 mod shell;
 mod shell_runtime;
 mod startup;
@@ -503,6 +504,7 @@ async fn run_client_loop(
         shell.set_host_erase_byte(crate::platform::terminal_erase_byte());
         shell.set_graphics_cell_size(initial_cell_width_px, initial_cell_height_px);
         shell.set_endpoint_catalog(&endpoint_catalog.ssh);
+        shell.set_home_session_name(session_switch::home_session_name());
         shell.set_endpoint_methods_for(
             &endpoint::ClientEndpointId::Local,
             initial
@@ -666,6 +668,7 @@ async fn run_client_loop(
     }
     let mut next_surface_serial = 1_u64;
     let mut pending_activation: Option<endpoint::PendingEndpointActivation> = None;
+    let mut pending_session_switch: Option<session_switch::PendingSessionSwitch> = None;
     let mut scheduled_activation = None;
     let mut pending_catalog: Option<Result<Vec<endpoint::SavedSshEndpoint>, String>> = None;
     if state.shell.is_some() && !is_remote_client && state.attach_escape.is_none() {
@@ -729,16 +732,15 @@ async fn run_client_loop(
                                 &host_sgr_pixels_active,
                             );
                             scheduled_activation = None;
-                            if state.shell.as_ref().is_some_and(|shell| {
-                                shell.endpoint_projection_available(
-                                    &endpoint::ClientEndpointId::Local,
-                                )
-                            }) && write_stream
-                                .connection(&endpoint::ClientEndpointId::Local)
-                                .is_some()
+                            let local = endpoint_catalog.local_endpoint_id();
+                            if state
+                                .shell
+                                .as_ref()
+                                .is_some_and(|shell| shell.endpoint_projection_available(&local))
+                                && write_stream.connection(&local).is_some()
                             {
                                 scheduled_activation = Some(ClientLoopEvent::ActivateEndpoint {
-                                    endpoint_id: endpoint::ClientEndpointId::Local,
+                                    endpoint_id: local,
                                     target: None,
                                     force: true,
                                 });
@@ -783,6 +785,80 @@ async fn run_client_loop(
         if let Some(shell) = state.shell.as_mut() {
             for endpoint_id in shell.take_machine_retries() {
                 supervisors.retry_now(&endpoint_id, now);
+            }
+        }
+        for request in state
+            .shell
+            .as_mut()
+            .map(shell::ClientShellState::take_session_requests)
+            .unwrap_or_default()
+        {
+            match request {
+                shell::ClientSessionRequest::List => {
+                    session_switch::spawn_session_list(event_tx.clone());
+                }
+                shell::ClientSessionRequest::Switch(name)
+                | shell::ClientSessionRequest::Create(name) => {
+                    let Some(shell) = state.shell.as_ref() else {
+                        continue;
+                    };
+                    let target = endpoint::ClientEndpointId::for_local_session(
+                        &name,
+                        shell.home_session_name(),
+                    );
+                    // A newer choice replaces a switch still in flight; settling retires it.
+                    let connected = write_stream.connection(&target).is_some()
+                        && shell.endpoint_projection_available(&target);
+                    pending_session_switch = Some(session_switch::PendingSessionSwitch {
+                        name: name.clone(),
+                        target,
+                        activation_requested: false,
+                    });
+                    if !connected {
+                        session_switch::spawn_session_start(event_tx.clone(), name);
+                    }
+                }
+            }
+        }
+        if pending_activation.is_none()
+            && scheduled_activation.is_none()
+            && state.deferred_local_activation.is_none()
+            && state.shell.is_some()
+        {
+            let repaint = session_switch::reconcile_local_endpoints(
+                &mut state,
+                &mut write_stream,
+                &mut endpoint_commands,
+                &mut supervisors,
+                &mut endpoint_catalog,
+                &mut pending_session_switch,
+            );
+            if let Some(switch) = pending_session_switch
+                .as_mut()
+                .filter(|switch| !switch.activation_requested)
+            {
+                let ready = write_stream.connection(&switch.target).is_some()
+                    && state
+                        .shell
+                        .as_ref()
+                        .is_some_and(|shell| shell.endpoint_projection_available(&switch.target));
+                if ready {
+                    switch.activation_requested = true;
+                    scheduled_activation = Some(ClientLoopEvent::ActivateEndpoint {
+                        endpoint_id: switch.target.clone(),
+                        target: None,
+                        force: false,
+                    });
+                }
+            }
+            if repaint && scheduled_activation.is_none() {
+                if let Some(frame) = state
+                    .shell
+                    .as_mut()
+                    .and_then(|shell| shell.compose(state.reported_size.0, state.reported_size.1))
+                {
+                    state.present_frame(frame);
+                }
             }
         }
         if let Some(shell) = state.shell.as_ref() {
@@ -852,6 +928,71 @@ async fn run_client_loop(
                 }
             }
             ClientLoopEvent::EndpointCatalog(reload) => pending_catalog = Some(reload),
+            ClientLoopEvent::SessionList(sessions) => {
+                if let Some(frame) = state.shell.as_mut().and_then(|shell| {
+                    shell
+                        .receive_session_list(sessions)
+                        .then(|| shell.compose(state.reported_size.0, state.reported_size.1))
+                        .flatten()
+                }) {
+                    state.present_frame(frame);
+                }
+                apply_client_shell_input_source_changes(&mut state, &mut prefix_input_source);
+            }
+            ClientLoopEvent::SessionReady { name, result } => {
+                let Some(target) = pending_session_switch
+                    .as_ref()
+                    .filter(|switch| switch.name == name && !switch.activation_requested)
+                    .map(|switch| switch.target.clone())
+                else {
+                    continue;
+                };
+                match result {
+                    Err(error) => session_switch::cancel_session_switch(
+                        &mut state,
+                        &mut write_stream,
+                        &mut endpoint_commands,
+                        &mut supervisors,
+                        &mut pending_session_switch,
+                        &error,
+                    ),
+                    Ok(()) => {
+                        if !federated {
+                            // From here a lost local connection reconnects instead of exiting.
+                            federated = true;
+                            let local = endpoint_catalog.local_endpoint_id();
+                            supervisors.add_local_endpoint(
+                                local.clone(),
+                                session_switch::local_endpoint_socket_path(&local),
+                                write_stream
+                                    .connection(&local)
+                                    .map(|connection| connection.generation),
+                                now,
+                            );
+                        }
+                        if write_stream.connection(&target).is_none()
+                            && !supervisors.contains(&target)
+                        {
+                            if let Some(shell) = state.shell.as_mut() {
+                                shell.add_local_session_endpoint(target.clone());
+                            }
+                            supervisors.add_local_endpoint(
+                                target.clone(),
+                                session_switch::local_endpoint_socket_path(&target),
+                                None,
+                                now,
+                            );
+                        }
+                    }
+                }
+                if let Some(frame) = state
+                    .shell
+                    .as_mut()
+                    .and_then(|shell| shell.compose(state.reported_size.0, state.reported_size.1))
+                {
+                    state.present_frame(frame);
+                }
+            }
             #[cfg(unix)]
             ClientLoopEvent::StdinInput(mut data) => {
                 let image_bridge_active = endpoint_accepts_local_images(
@@ -1419,6 +1560,27 @@ async fn run_client_loop(
                     }
                     if status == endpoint::ClientEndpointStatus::Attention {
                         warn!(endpoint = %endpoint_id.storage_key(), generation, error = %message, "endpoint needs attention");
+                    }
+                    if pending_session_switch
+                        .as_ref()
+                        .is_some_and(|switch| switch.target == endpoint_id)
+                        && write_stream.connection(&endpoint_id).is_none()
+                    {
+                        // A session that cannot connect is not retried in the background.
+                        session_switch::cancel_session_switch(
+                            &mut state,
+                            &mut write_stream,
+                            &mut endpoint_commands,
+                            &mut supervisors,
+                            &mut pending_session_switch,
+                            &message,
+                        );
+                        if let Some(frame) = state.shell.as_mut().and_then(|shell| {
+                            shell.compose(state.reported_size.0, state.reported_size.1)
+                        }) {
+                            state.present_frame(frame);
+                        }
+                        continue;
                     }
                     present_endpoint_connection_failure(&mut state, &endpoint_id, status, message);
                 }
@@ -2263,12 +2425,7 @@ async fn run_client_loop(
                                 continue;
                             }
                         }
-                        let selected_endpoint = endpoint_catalog
-                            .selected_profile
-                            .as_ref()
-                            .map_or(endpoint::ClientEndpointId::Local, |profile_id| {
-                                endpoint::ClientEndpointId::Ssh(profile_id.clone())
-                            });
+                        let selected_endpoint = endpoint_catalog.selected_endpoint_id();
                         let activation_ready = state.shell.as_ref().is_some_and(|shell| {
                             shell.endpoint_has_snapshot(&selected_endpoint)
                                 && (!write_stream
