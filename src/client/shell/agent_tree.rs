@@ -21,7 +21,28 @@ pub(super) type AgentPanelMode = SpaceListMode;
 pub(super) struct AgentSearch {
     pub(super) query: TextEditor,
     pub(super) selected: Option<String>,
+    /// Machine of the selected row in the multi-machine panel; `None` in the
+    /// single-machine panel.
+    pub(super) selected_endpoint: Option<ClientEndpointId>,
 }
+
+impl AgentSearch {
+    fn select(&mut self, target: Option<AgentSearchTarget>) {
+        let (endpoint_id, pane_id) = target.unzip();
+        self.selected_endpoint = endpoint_id.flatten();
+        self.selected = pane_id;
+    }
+
+    fn selected_target(&self) -> Option<AgentSearchTarget> {
+        self.selected
+            .clone()
+            .map(|pane_id| (self.selected_endpoint.clone(), pane_id))
+    }
+}
+
+/// A row agent search can select: its machine (multi-machine panel only)
+/// and pane.
+type AgentSearchTarget = (Option<ClientEndpointId>, String);
 
 impl AgentSearch {
     /// Lowercased query, `None` while it is empty.
@@ -58,6 +79,8 @@ struct AgentPanelKey {
 #[derive(Default)]
 pub(super) struct AgentPanelCache {
     layout: Option<(AgentPanelKey, Vec<AgentPanelEntry>)>,
+    /// Multi-machine panel: each presented machine's entries.
+    machines: HashMap<ClientEndpointId, (AgentPanelKey, Vec<AgentPanelEntry>)>,
     #[cfg(test)]
     pub(super) computations: u64,
 }
@@ -67,6 +90,8 @@ pub(super) struct AgentPanelView<'a> {
     pub(super) mode: AgentPanelMode,
     pub(super) search: Option<&'a AgentSearch>,
     pub(super) collapsed: &'a HashSet<String>,
+    /// Collapsed tree rows of each machine in the multi-machine panel.
+    pub(super) machine_collapsed: &'a HashMap<ClientEndpointId, HashSet<String>>,
     pub(super) cache: &'a AgentPanelCache,
     pub(super) snapshot_epoch: u64,
 }
@@ -118,6 +143,98 @@ impl<'a> AgentPanelView<'a> {
                 ))
             }
         }
+    }
+}
+
+impl<'a> AgentPanelView<'a> {
+    /// Mode the multi-machine panel draws: the active machine's server-side
+    /// agent view keeps its own order.
+    pub(super) fn machines_mode(&self, agent_view_label: Option<&str>) -> AgentPanelMode {
+        if agent_view_label.is_some() {
+            AgentPanelMode::List
+        } else {
+            self.mode
+        }
+    }
+
+    fn machine_collapsed(&self, endpoint_id: &ClientEndpointId) -> &'a HashSet<String> {
+        self.machine_collapsed
+            .get(endpoint_id)
+            .unwrap_or(&NO_COLLAPSED_AGENTS)
+    }
+
+    fn machine_key(
+        &self,
+        endpoint_id: &ClientEndpointId,
+        snapshot: &ClientShellSnapshot,
+        mode: AgentPanelMode,
+    ) -> AgentPanelKey {
+        AgentPanelKey {
+            boot_id: snapshot.boot_id.clone(),
+            revision: snapshot.revision,
+            snapshot_epoch: self.snapshot_epoch,
+            mode,
+            // Machine entries keep no order of their own in List mode.
+            sort: crate::config::AgentPanelSortConfig::Spaces,
+            filter: self.filter(),
+            collapsed_digest: collapsed_digest(self.machine_collapsed(endpoint_id)),
+        }
+    }
+
+    /// One machine's entries in the multi-machine panel: its own agent tree
+    /// in Tree mode, its matching agents in List mode. Cached like
+    /// [`Self::entries`].
+    pub(super) fn machine_entries(
+        &self,
+        endpoint_id: &ClientEndpointId,
+        snapshot: &ClientShellSnapshot,
+        mode: AgentPanelMode,
+    ) -> Cow<'a, [AgentPanelEntry]> {
+        let key = self.machine_key(endpoint_id, snapshot, mode);
+        match self.cache.machines.get(endpoint_id) {
+            Some((cached, entries)) if *cached == key => Cow::Borrowed(entries.as_slice()),
+            _ => {
+                super::space_layout::record_uncached_build();
+                Cow::Owned(machine_agent_entries(
+                    snapshot,
+                    mode,
+                    key.filter.as_deref(),
+                    self.machine_collapsed(endpoint_id),
+                ))
+            }
+        }
+    }
+}
+
+static NO_COLLAPSED_AGENTS: std::sync::LazyLock<HashSet<String>> =
+    std::sync::LazyLock::new(HashSet::new);
+
+/// One machine's multi-machine panel entries. Tree mode builds the machine's
+/// own tree; List mode only filters, since the panel orders its rows across
+/// machines.
+fn machine_agent_entries(
+    snapshot: &ClientShellSnapshot,
+    mode: AgentPanelMode,
+    filter: Option<&str>,
+    collapsed: &HashSet<String>,
+) -> Vec<AgentPanelEntry> {
+    match mode {
+        AgentPanelMode::Tree => tree_entries(snapshot, filter, collapsed),
+        AgentPanelMode::List => snapshot
+            .agents
+            .iter()
+            .filter(|agent| {
+                filter.is_none_or(|filter| {
+                    agent_matches(agent, workspace_of(snapshot, agent), filter)
+                })
+            })
+            .enumerate()
+            .map(|(position, agent)| AgentPanelEntry {
+                pane_id: agent.pane_id.clone(),
+                shape: WorkspaceEntry::flat(position),
+                status: agent.agent_status,
+            })
+            .collect(),
     }
 }
 
@@ -392,13 +509,71 @@ impl ClientShellState {
                 .as_ref()
                 .filter(|_| self.agent_search_visible()),
             collapsed: &self.agent_tree_collapsed,
+            machine_collapsed: &self.endpoint_agent_tree_collapsed,
             cache: &self.agent_panel_cache,
             snapshot_epoch: self.snapshot_epoch,
         }
     }
 
+    /// Mode the multi-machine agents panel draws this frame.
+    fn machines_agent_panel_mode(&self) -> AgentPanelMode {
+        self.agent_panel_view().machines_mode(
+            self.snapshot
+                .as_deref()
+                .and_then(|snapshot| snapshot.agent_view_label.as_deref()),
+        )
+    }
+
+    /// Rebuilds the cached multi-machine entries of each presented machine
+    /// whose inputs changed, and drops machines no longer presented.
+    fn refresh_machine_agent_panel(&mut self) {
+        if !self.multi_endpoint_active() {
+            self.agent_panel_cache.machines.clear();
+            return;
+        }
+        let mode = self.machines_agent_panel_mode();
+        let presented = self.presented_endpoints().len();
+        let mut rebuilt = Vec::new();
+        {
+            let view = self.agent_panel_view();
+            for endpoint in &self.endpoints[..presented] {
+                let Some(snapshot) = endpoint.snapshot.as_deref() else {
+                    continue;
+                };
+                let key = view.machine_key(&endpoint.endpoint_id, snapshot, mode);
+                if self
+                    .agent_panel_cache
+                    .machines
+                    .get(&endpoint.endpoint_id)
+                    .is_some_and(|(cached, _)| *cached == key)
+                {
+                    continue;
+                }
+                let entries = machine_agent_entries(
+                    snapshot,
+                    mode,
+                    key.filter.as_deref(),
+                    view.machine_collapsed(&endpoint.endpoint_id),
+                );
+                rebuilt.push((endpoint.endpoint_id.clone(), (key, entries)));
+            }
+        }
+        #[cfg(test)]
+        {
+            self.agent_panel_cache.computations += rebuilt.len() as u64;
+        }
+        self.agent_panel_cache.machines.extend(rebuilt);
+        let endpoints = &self.endpoints[..presented];
+        self.agent_panel_cache.machines.retain(|endpoint_id, _| {
+            endpoints
+                .iter()
+                .any(|endpoint| &endpoint.endpoint_id == endpoint_id && endpoint.snapshot.is_some())
+        });
+    }
+
     /// Rebuilds the cached agents panel entries when an input changed.
     pub(super) fn refresh_agent_panel(&mut self) {
+        self.refresh_machine_agent_panel();
         let Some(snapshot) = self.snapshot.as_deref() else {
             return;
         };
@@ -443,13 +618,30 @@ impl ClientShellState {
         outcome.repaint = true;
     }
 
+    /// Collapses or expands the multi-machine tree row of `pane_id` on
+    /// `endpoint_id`.
+    pub(super) fn toggle_endpoint_agent_tree_row(
+        &mut self,
+        endpoint_id: &ClientEndpointId,
+        pane_id: &str,
+        outcome: &mut ClientShellInput,
+    ) {
+        let collapsed = self
+            .endpoint_agent_tree_collapsed
+            .entry(endpoint_id.clone())
+            .or_default();
+        if !collapsed.remove(pane_id) {
+            collapsed.insert(pane_id.to_owned());
+        }
+        outcome.repaint = true;
+    }
+
     /// Whether an open agent search would be drawn: only the expanded
-    /// single-machine desktop sidebar in navigate mode shows it.
+    /// desktop sidebar in navigate mode shows it.
     pub(super) fn agent_search_visible(&self) -> bool {
         self.mode == ClientShellMode::Navigate
             && !self.sidebar_collapsed
             && !self.mobile_layout_active()
-            && self.endpoints.len() <= 1
     }
 
     /// Closes an agent search that can no longer be seen.
@@ -460,7 +652,7 @@ impl ClientShellState {
     }
 
     pub(super) fn open_agent_search(&mut self, outcome: &mut ClientShellInput) {
-        if self.sidebar_collapsed || self.mobile_layout_active() || self.endpoints.len() > 1 {
+        if self.sidebar_collapsed || self.mobile_layout_active() {
             return;
         }
         if self.mode != ClientShellMode::Navigate {
@@ -473,6 +665,7 @@ impl ClientShellState {
         self.agent_search = Some(AgentSearch {
             query: TextEditor::default(),
             selected: None,
+            selected_endpoint: None,
         });
         self.select_first_agent_match();
         outcome.repaint = true;
@@ -480,7 +673,14 @@ impl ClientShellState {
 
     /// Rows a search selection can land on: visible matches, not dimmed
     /// ancestors.
-    fn agent_search_targets(&self) -> Vec<String> {
+    fn agent_search_targets(&self) -> Vec<AgentSearchTarget> {
+        if self.multi_endpoint_active() {
+            return self
+                .machine_agent_search_targets()
+                .into_iter()
+                .map(|(endpoint_id, pane_id)| (Some(endpoint_id), pane_id))
+                .collect();
+        }
         let Some(snapshot) = self.snapshot.as_deref() else {
             return Vec::new();
         };
@@ -488,14 +688,14 @@ impl ClientShellState {
             .entries(snapshot, self.config.agent_panel_sort)
             .iter()
             .filter(|entry| !entry.shape.dimmed)
-            .map(|entry| entry.pane_id.clone())
+            .map(|entry| (None, entry.pane_id.clone()))
             .collect()
     }
 
     fn select_first_agent_match(&mut self) {
         let first = self.agent_search_targets().into_iter().next();
         if let Some(search) = self.agent_search.as_mut() {
-            search.selected = first;
+            search.select(first);
         }
     }
 
@@ -505,18 +705,18 @@ impl ClientShellState {
             return;
         };
         if targets.is_empty() {
-            search.selected = None;
+            search.select(None);
             return;
         }
-        let current = search
-            .selected
+        let selected = search.selected_target();
+        let current = selected
             .as_ref()
-            .and_then(|selected| targets.iter().position(|pane_id| pane_id == selected));
+            .and_then(|selected| targets.iter().position(|target| target == selected));
         let next = match current {
             Some(current) => current.saturating_add_signed(delta).min(targets.len() - 1),
             None => 0,
         };
-        search.selected = Some(targets[next].clone());
+        search.select(Some(targets[next].clone()));
     }
 
     /// Handles a key while agent search is open. Returns true when consumed.
@@ -536,16 +736,28 @@ impl ClientShellState {
             return true;
         }
         if code == KeyCode::Enter && modifiers.is_empty() {
-            let selected = self.agent_search.take().and_then(|search| search.selected);
-            if let Some(pane_id) = selected {
+            let selected = self
+                .agent_search
+                .take()
+                .and_then(|search| search.selected_target());
+            if let Some((endpoint_id, pane_id)) = selected {
                 self.mode = self.copy_or_terminal_mode();
                 self.navigate_workspace_id = None;
-                self.push_endpoint_method(
-                    crate::api::schema::Method::PaneFocus(crate::api::schema::PaneTarget {
-                        pane_id,
-                    }),
-                    outcome,
-                );
+                match endpoint_id {
+                    Some(endpoint_id) => {
+                        self.focus_or_activate(
+                            endpoint_id,
+                            ClientEndpointFocusTarget::Pane(pane_id),
+                            outcome,
+                        );
+                    }
+                    None => self.push_endpoint_method(
+                        crate::api::schema::Method::PaneFocus(crate::api::schema::PaneTarget {
+                            pane_id,
+                        }),
+                        outcome,
+                    ),
+                }
             }
             outcome.repaint = true;
             return true;

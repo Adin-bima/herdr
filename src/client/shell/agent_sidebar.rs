@@ -58,19 +58,16 @@ pub(super) fn render_agent_panel(
     agent_scroll: &mut usize,
     hits: &mut ShellHitMap,
 ) {
-    if !render_agent_panel_header(
+    if !render_agent_panel_chrome(
         buffer,
         area,
         snapshot.agent_view_label.as_deref(),
+        panel,
         config,
         hits,
     ) {
         return;
     }
-    if snapshot.agent_view_label.is_none() {
-        render_agent_mode_toggle(buffer, area, panel.mode, config, hits);
-    }
-    render_agent_search_row(buffer, area, panel.search, config, hits);
 
     let tree = panel.effective_mode(snapshot) == super::agent_tree::AgentPanelMode::Tree;
     let filtering = panel.filter().is_some();
@@ -104,23 +101,65 @@ pub(super) fn render_agent_panel(
         |buffer, rect, (entry, row), hits| {
             hits.agents.push((rect, row.pane_id.clone()));
             if tree {
-                render_agent_tree_row(buffer, rect, entry, row, config, hits);
+                if let Some(toggle) = render_agent_tree_row(buffer, rect, &entry.shape, row, config)
+                {
+                    hits.agent_tree_toggles
+                        .push((toggle, entry.pane_id.clone()));
+                }
             } else {
                 render_agent_row(buffer, rect, row, config);
             }
-            if selected == Some(row.pane_id.as_str()) {
-                buffer.set_style(rect, Style::default().bg(config.palette.selection_bg));
-            }
-            if entry.shape.dimmed {
-                buffer.set_style(
-                    rect,
-                    Style::default()
-                        .fg(config.palette.overlay0)
-                        .add_modifier(Modifier::DIM),
-                );
-            }
+            style_agent_panel_row(
+                buffer,
+                rect,
+                selected == Some(row.pane_id.as_str()),
+                entry.shape.dimmed,
+                config,
+            );
         },
     );
+}
+
+/// Agents panel header, its List/Tree toggle and the search field row.
+/// Returns false when the panel has no room below the header line.
+pub(super) fn render_agent_panel_chrome(
+    buffer: &mut Buffer,
+    area: Rect,
+    agent_view_label: Option<&str>,
+    panel: &super::agent_tree::AgentPanelView<'_>,
+    config: &ClientShellConfig,
+    hits: &mut ShellHitMap,
+) -> bool {
+    if !render_agent_panel_header(buffer, area, agent_view_label, config, hits) {
+        return false;
+    }
+    if agent_view_label.is_none() {
+        render_agent_mode_toggle(buffer, area, panel.mode, config, hits);
+    }
+    render_agent_search_row(buffer, area, panel.search, config, hits);
+    true
+}
+
+/// Highlights the search selection and dims a search row kept only as the
+/// ancestor of a match.
+pub(super) fn style_agent_panel_row(
+    buffer: &mut Buffer,
+    rect: Rect,
+    selected: bool,
+    dimmed: bool,
+    config: &ClientShellConfig,
+) {
+    if selected {
+        buffer.set_style(rect, Style::default().bg(config.palette.selection_bg));
+    }
+    if dimmed {
+        buffer.set_style(
+            rect,
+            Style::default()
+                .fg(config.palette.overlay0)
+                .add_modifier(Modifier::DIM),
+        );
+    }
 }
 
 /// `▾ list` / `▾ tree` toggle in the agents header, left of the sort label,
@@ -232,17 +271,16 @@ fn render_agent_search_row(
 }
 
 /// Tree mode row: guides before the tokens and, on a parent row, a
-/// collapse toggle at the right edge.
-fn render_agent_tree_row(
+/// collapse toggle at the right edge. Returns the toggle's click target.
+pub(super) fn render_agent_tree_row(
     buffer: &mut Buffer,
     rect: Rect,
-    entry: &super::agent_tree::AgentPanelEntry,
+    shape: &WorkspaceEntry,
     row: &AgentRow,
     config: &ClientShellConfig,
-    hits: &mut ShellHitMap,
-) {
+) -> Option<Rect> {
     let max_depth = super::space_layout::max_drawn_depth(rect.width as usize, 2);
-    let shape = super::space_list::with_drawn_depth(&entry.shape, max_depth);
+    let shape = super::space_list::with_drawn_depth(shape, max_depth);
     let prefix = |row_index: usize| {
         if shape.indented {
             super::space_list::tree_prefix(&shape, row_index)
@@ -254,21 +292,17 @@ fn render_agent_tree_row(
     };
     let right_margin = if shape.tree_toggle.is_some() { 2 } else { 0 };
     render_agent_row_lines(buffer, rect, row, config, &prefix, right_margin);
-    if let Some(collapsed) = shape.tree_toggle {
-        let toggle = Rect::new(rect.right().saturating_sub(1), rect.y, 1, 1);
-        put_text(
-            buffer,
-            toggle.x,
-            toggle.y,
-            toggle.width,
-            if collapsed { "▸" } else { "▾" },
-            Style::default().fg(config.palette.accent),
-        );
-        if config.mouse_capture {
-            hits.agent_tree_toggles
-                .push((toggle, entry.pane_id.clone()));
-        }
-    }
+    let collapsed = shape.tree_toggle?;
+    let toggle = Rect::new(rect.right().saturating_sub(1), rect.y, 1, 1);
+    put_text(
+        buffer,
+        toggle.x,
+        toggle.y,
+        toggle.width,
+        if collapsed { "▸" } else { "▾" },
+        Style::default().fg(config.palette.accent),
+    );
+    config.mouse_capture.then_some(toggle)
 }
 
 pub(super) fn render_agent_panel_header(
