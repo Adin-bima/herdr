@@ -309,6 +309,7 @@ pub(super) fn render_shell(
                 state
                     .selected_workspace_id
                     .map(|target| target.workspace_id.as_str()),
+                state.session_menu_open,
                 &mut hits,
             );
         } else {

@@ -169,12 +169,7 @@ impl ClientShellState {
         if self.overlay.is_some() {
             return false;
         }
-        let anchor = self.hits.session_switcher;
-        let (x, y) = if anchor.width > 0 {
-            (anchor.x, anchor.y.saturating_add(1))
-        } else {
-            (1, 1)
-        };
+        let (x, y) = self.hits.session_menu_anchor.unwrap_or((1, 1));
         self.overlay = Some(ClientShellOverlay::SessionMenu(
             ClientSessionMenuOverlay::new(entries, &self.sessions.current, x, y),
         ));
@@ -394,6 +389,7 @@ pub(super) fn render_session_row(
     );
     // Also anchors the dropdown when a keybinding opens it without mouse capture.
     hits.session_switcher = row;
+    hits.session_menu_anchor = Some((row.x, row.y.saturating_add(1)));
     let accent = Style::default().fg(palette.accent);
     put_text(buffer, row.x, row.y, 3, " ⇄ ", accent);
     let name_area = Rect::new(row.x + 3, row.y, row.width.saturating_sub(6), 1);
@@ -423,6 +419,47 @@ pub(super) fn render_session_row(
     );
 }
 
+/// One-cell `⇄` button on the top row of the collapsed sidebar strip. The
+/// dropdown opens beside the strip, at `strip_right`, so the strip stays visible.
+pub(super) fn render_collapsed_session_button(
+    buffer: &mut Buffer,
+    row: Rect,
+    strip_right: u16,
+    menu_open: bool,
+    config: &ClientShellConfig,
+    hits: &mut ShellHitMap,
+) {
+    hits.session_switcher = Rect::default();
+    if row.is_empty() {
+        return;
+    }
+    let palette = &config.palette;
+    let button = Rect::new(row.x.saturating_add(u16::from(row.width > 1)), row.y, 1, 1);
+    hits.session_switcher = button;
+    hits.session_menu_anchor = Some((strip_right, row.y));
+    let style = if menu_open {
+        Style::default()
+            .fg(palette.accent_foreground())
+            .bg(palette.accent)
+    } else {
+        Style::default().fg(palette.accent)
+    };
+    put_text(buffer, button.x, button.y, 1, "⇄", style);
+}
+
+/// Longest prefix of `text` that fits `width` columns, cut without an ellipsis.
+pub(super) fn clip_to_width(text: &str, width: u16) -> &str {
+    let mut used = 0u16;
+    for (index, ch) in text.char_indices() {
+        let ch_width = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0) as u16;
+        if used.saturating_add(ch_width) > width {
+            return &text[..index];
+        }
+        used = used.saturating_add(ch_width);
+    }
+    text
+}
+
 pub(super) fn render_session_menu(
     buffer: &mut Buffer,
     menu: &ClientSessionMenuOverlay,
@@ -437,10 +474,19 @@ pub(super) fn render_session_menu(
         .max()
         .unwrap_or(0)
         .max(display_width(NEW_SESSION_LABEL).saturating_sub(3));
-    let width = name_width
-        .saturating_add(status_width + 6)
-        .max(22)
-        .min(screen.width.max(1));
+    // On a narrow screen the status column gives way before session names do.
+    let with_status = name_width.saturating_add(status_width + 6);
+    let status_width = if with_status <= screen.width {
+        status_width
+    } else {
+        0
+    };
+    let width = if status_width > 0 {
+        with_status.max(22)
+    } else {
+        name_width.saturating_add(6)
+    }
+    .min(screen.width.max(1));
     let height = (menu.len() as u16)
         .saturating_add(2)
         .min(screen.height.max(1));
@@ -500,14 +546,16 @@ pub(super) fn render_session_menu(
                 } else {
                     Style::default().fg(palette.overlay0).bg(palette.panel_bg)
                 };
-                let status_area = Rect::new(row.x, row.y, row.width.saturating_sub(1), 1);
-                put_right_text(
-                    buffer,
-                    status_area,
-                    row.y,
-                    if current { "current" } else { status },
-                    status_style,
-                );
+                if status_width > 0 {
+                    let status_area = Rect::new(row.x, row.y, row.width.saturating_sub(1), 1);
+                    put_right_text(
+                        buffer,
+                        status_area,
+                        row.y,
+                        if current { "current" } else { status },
+                        status_style,
+                    );
+                }
             }
             Some(SessionMenuItem::New) => {
                 put_text(

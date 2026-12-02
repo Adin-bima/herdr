@@ -17,6 +17,9 @@ pub(super) struct MobileSpaces<'a> {
     pub(super) mode: super::space_list::SpaceListMode,
     pub(super) layout: &'a super::space_layout::SpaceLayoutCache,
     pub(super) snapshot_epoch: u64,
+    /// Local session shown by the `⇄ <session> ▾` row, and whether its dropdown is open.
+    pub(super) session_label: &'a str,
+    pub(super) session_menu_open: bool,
 }
 
 struct MobileItem {
@@ -75,6 +78,8 @@ pub(super) fn render_mobile_header(
         area.height,
     );
     hits.mobile_switch = button;
+    // The keybinding opens the session dropdown under the header.
+    hits.session_menu_anchor = Some((area.x, area.bottom()));
     let status_width = button.x.saturating_sub(area.x).saturating_sub(1);
     let status = Rect::new(area.x, area.y, status_width, area.height);
     render_header_status(buffer, status, snapshot, config);
@@ -574,6 +579,9 @@ pub(super) fn render_mobile_switcher(
                 );
             }
             if let Some(target) = item.target {
+                if target == ClientMobileTarget::Session {
+                    hits.session_menu_anchor = Some((rect.x, rect.bottom()));
+                }
                 hits.mobile_targets.push((rect, target));
             }
         }
@@ -806,6 +814,12 @@ fn mobile_items(
     }
 
     items.push(MobileItem::section("spaces", palette));
+    items.push(mobile_session_item(
+        spaces.session_label,
+        spaces.session_menu_open,
+        content_width,
+        palette,
+    ));
     items.push(MobileItem::action(
         "  + new workspace",
         ClientMobileTarget::NewWorkspace,
@@ -989,6 +1003,42 @@ fn mobile_items(
         });
     }
     items
+}
+
+/// `  ⇄ <session> ▾` above the space list; a long name is clipped so the caret
+/// stays visible.
+fn mobile_session_item(
+    session: &str,
+    menu_open: bool,
+    content_width: u16,
+    palette: &Palette,
+) -> MobileItem {
+    let background = palette.panel_bg;
+    let name = super::session_switcher::clip_to_width(session, content_width.saturating_sub(6));
+    MobileItem {
+        lines: vec![Line::from(vec![
+            Span::styled("  ⇄ ", Style::default().fg(palette.accent).bg(background)),
+            Span::styled(
+                name.to_owned(),
+                Style::default()
+                    .fg(palette.text)
+                    .bg(background)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                if menu_open { " ▴" } else { " ▾" },
+                Style::default()
+                    .fg(if menu_open {
+                        palette.accent
+                    } else {
+                        palette.overlay0
+                    })
+                    .bg(background),
+            ),
+        ])],
+        background,
+        target: Some(ClientMobileTarget::Session),
+    }
 }
 
 /// Connector before a mobile space row; mobile rows sit one column further
@@ -1176,6 +1226,10 @@ impl ClientShellState {
                     crate::input::KeybindMatch::Action(crate::input::KeybindAction::NewTab),
                     outcome,
                 );
+            }
+            Some(ClientMobileTarget::Session) => {
+                // The switcher stays open behind the dropdown.
+                self.toggle_session_menu(outcome);
             }
             Some(ClientMobileTarget::Menu(index)) => {
                 let actionable = self.snapshot.as_deref().is_some_and(|snapshot| {

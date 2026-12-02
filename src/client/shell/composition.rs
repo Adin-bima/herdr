@@ -206,9 +206,11 @@ impl ClientShellState {
         let layout = self.layout(cols, rows);
         self.refresh_space_layout(layout.sidebar);
         self.refresh_agent_panel();
+        // The session dropdown opens over the switcher, which stays visible behind it.
+        let session_menu_open = matches!(self.overlay, Some(ClientShellOverlay::SessionMenu(_)));
         if !layout.mobile_header.is_empty()
             && self.mode == ClientShellMode::Navigate
-            && self.overlay.is_none()
+            && (self.overlay.is_none() || session_menu_open)
         {
             self.refresh_mobile_space_layout(cols.saturating_sub(1));
         }
@@ -654,7 +656,7 @@ impl ClientShellState {
         }
         if !layout.mobile_header.is_empty()
             && self.mode == ClientShellMode::Navigate
-            && self.overlay.is_none()
+            && (self.overlay.is_none() || session_menu_open)
         {
             let mut composed = frame.to_ratatui_buffer()?;
             occlusion.cover(composed.area);
@@ -669,6 +671,8 @@ impl ClientShellState {
                     mode: self.space_list_mode,
                     layout: &self.space_layout,
                     snapshot_epoch: self.snapshot_epoch,
+                    session_label: &self.sessions.current,
+                    session_menu_open,
                 },
                 self.navigate_workspace_id
                     .as_ref()

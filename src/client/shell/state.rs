@@ -83,6 +83,8 @@ pub(super) enum ClientMobileTarget {
         pane_id: String,
     },
     Menu(usize),
+    /// The `⇄ <session> ▾` row that opens the session dropdown.
+    Session,
 }
 
 #[derive(Default)]
@@ -113,6 +115,9 @@ pub(super) struct ShellHitMap {
     /// Collapse toggles of multi-machine agent tree rows.
     pub(super) endpoint_agent_tree_toggles: Vec<(Rect, ClientEndpointId, String)>,
     pub(super) session_switcher: Rect,
+    /// Top-left corner of the session dropdown, set by whichever layout shows the
+    /// switcher control; the keybinding path opens it here too.
+    pub(super) session_menu_anchor: Option<(u16, u16)>,
     pub(super) sidebar_divider: Rect,
     pub(super) sidebar_section_divider: Rect,
     pub(super) sidebar_toggle: Rect,
