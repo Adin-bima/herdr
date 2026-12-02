@@ -782,3 +782,124 @@ fn panel_keys_do_not_reach_the_pane_and_esc_returns_focus() {
     let outcome = state.handle_raw_events(vec![key(KeyCode::Char('j'), KeyModifiers::NONE)]);
     assert!(!outcome.requests.is_empty(), "the pane gets keys again");
 }
+
+fn resize_state(tree: &TempTree) -> ClientShellState {
+    let path = tree.0.join("prefs.json");
+    let config = ClientShellConfig::from_config(&Config::default()).with_preferences_path(path);
+    let mut state = ClientShellState::new(config);
+    state.set_snapshot(Box::new(snapshot_at(&tree.0)));
+    state.set_pane_surface(surface());
+    let mut outcome = ClientShellInput::default();
+    state.set_files_open(true, &mut outcome);
+    state.set_pane_surface(surface());
+    state.compose(160, 40).expect("frame");
+    state
+}
+
+fn saved_files_width(tree: &TempTree) -> Option<u16> {
+    super::super::preferences::load(&tree.0.join("prefs.json")).and_then(|saved| saved.files_width)
+}
+
+#[test]
+fn angle_brackets_resize_the_focused_tree_and_persist() {
+    let tree = TempTree::new();
+    tree.file("a.txt", "x");
+    let mut state = resize_state(&tree);
+    let start = state.files.width;
+    let outcome = state.handle_raw_events(vec![key(KeyCode::Char('>'), KeyModifiers::SHIFT)]);
+    assert!(outcome.requests.is_empty(), "the pane gets no keys");
+    assert_eq!(state.files.width, start + 2);
+    assert_eq!(saved_files_width(&tree), Some(start + 2));
+    state.handle_raw_events(vec![
+        key(KeyCode::Char('<'), KeyModifiers::NONE),
+        key(KeyCode::Char('<'), KeyModifiers::NONE),
+    ]);
+    assert_eq!(state.files.width, start - 2);
+    assert_eq!(saved_files_width(&tree), Some(start - 2));
+    state.set_pane_surface(surface());
+    state.compose(160, 40).expect("frame");
+    assert_eq!(state.files.hits.panel.width, start - 2);
+}
+
+#[test]
+fn shift_arrows_move_the_panel_edge_and_keep_the_tree_selection() {
+    let tree = TempTree::new();
+    tree.dir("src");
+    let mut state = resize_state(&tree);
+    let start = state.files.width;
+    let selected = state.files.selected;
+    state.handle_raw_events(vec![key(KeyCode::Left, KeyModifiers::SHIFT)]);
+    assert_eq!(state.files.width, start + 2);
+    state.handle_raw_events(vec![
+        key(KeyCode::Right, KeyModifiers::SHIFT),
+        key(KeyCode::Right, KeyModifiers::SHIFT),
+    ]);
+    assert_eq!(state.files.width, start - 2);
+    assert_eq!(state.files.selected, selected);
+    assert_eq!(state.files.focus, Some(FilesFocus::Tree));
+}
+
+#[test]
+fn keyboard_resize_clamps_to_the_drag_limits() {
+    let tree = TempTree::new();
+    let mut state = resize_state(&tree);
+    for _ in 0..80 {
+        state.handle_raw_events(vec![key(KeyCode::Char('<'), KeyModifiers::NONE)]);
+    }
+    assert_eq!(state.files.width, 20);
+    for _ in 0..80 {
+        state.handle_raw_events(vec![key(KeyCode::Char('>'), KeyModifiers::NONE)]);
+    }
+    assert_eq!(state.files.width, 100);
+}
+
+#[test]
+fn viewer_focus_resizes_the_panel_too() {
+    let tree = TempTree::new();
+    let mut state = viewer_state(&tree);
+    assert_eq!(state.files.focus, Some(FilesFocus::Viewer));
+    let start = state.files.width;
+    state.handle_raw_events(vec![key(KeyCode::Char('>'), KeyModifiers::NONE)]);
+    assert_eq!(state.files.width, start + 2);
+    state.handle_raw_events(vec![key(KeyCode::Right, KeyModifiers::SHIFT)]);
+    assert_eq!(state.files.width, start);
+    assert!(state.files.viewer.is_some());
+}
+
+#[test]
+fn search_field_types_angle_brackets_instead_of_resizing() {
+    let tree = TempTree::new();
+    let mut state = resize_state(&tree);
+    let start = state.files.width;
+    state.handle_raw_events(vec![key(KeyCode::Char('/'), KeyModifiers::NONE)]);
+    assert_eq!(state.files.focus, Some(FilesFocus::Search));
+    state.handle_raw_events(vec![key(KeyCode::Char('<'), KeyModifiers::NONE)]);
+    assert_eq!(state.files.width, start);
+    assert_eq!(state.files.search.query.as_str(), "<");
+}
+
+#[test]
+fn resize_mode_moves_the_files_edge_when_the_panel_has_focus() {
+    let tree = TempTree::new();
+    let mut state = resize_state(&tree);
+    let start = state.files.width;
+    assert!(state.handle_input_bytes(&[0x02]).actions.is_empty());
+    assert!(state.handle_input_bytes(b"r").actions.is_empty());
+    assert_eq!(state.mode, ClientShellMode::Resize);
+    let grow = state.handle_input_bytes(b"h");
+    assert!(
+        grow.actions.is_empty(),
+        "no pane resize while files has focus"
+    );
+    assert_eq!(state.files.width, start + 2);
+    state.handle_input_bytes(b"\x1b[D");
+    assert_eq!(state.files.width, start + 4);
+    state.handle_input_bytes(b"l");
+    assert_eq!(state.files.width, start + 2);
+    assert!(state.handle_input_bytes(b"j").actions.is_empty());
+    assert_eq!(state.mode, ClientShellMode::Resize);
+    state.handle_input_bytes(b"\r");
+    assert_eq!(state.mode, ClientShellMode::Terminal);
+    assert_eq!(saved_files_width(&tree), Some(start + 2));
+    assert_eq!(state.files.focus, Some(FilesFocus::Tree));
+}

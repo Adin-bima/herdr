@@ -1100,6 +1100,9 @@ impl ClientShellState {
             outcome.repaint = true;
             return;
         }
+        if self.route_files_resize_mode_key(key, outcome) {
+            return;
+        }
 
         let action = match key.code {
             KeyCode::Char('h') | KeyCode::Left => Some(crate::input::KeybindAction::ResizePaneLeft),
