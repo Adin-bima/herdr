@@ -20,7 +20,7 @@ pub(super) const FILES_MAX_WIDTH: u16 = 100;
 /// Columns the pane surface keeps when the panel and viewer are open.
 pub(super) const MIN_PANE_COLUMNS: u16 = 20;
 pub(super) const VIEWER_MIN_WIDTH: u16 = 30;
-pub(super) const FILES_TOGGLE_WIDTH: u16 = 3;
+pub(super) const FILES_TOGGLE_WIDTH: u16 = 7;
 /// The tab bar keeps the toggle only when it is at least this wide.
 const FILES_TOGGLE_MIN_TAB_BAR: u16 = 24;
 /// Entries one directory listing keeps; the rest show as "… N more".

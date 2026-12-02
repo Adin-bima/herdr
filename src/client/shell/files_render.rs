@@ -35,7 +35,7 @@ pub(super) fn render_files_columns(
             layout.files_toggle.x,
             layout.files_toggle.y,
             layout.files_toggle.width,
-            " ▐ ",
+            " files ",
             style,
         );
     }
