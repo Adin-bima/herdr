@@ -681,17 +681,17 @@ fn orchestrator_mode_renders_tree_and_toggle_collapses_parent() {
     };
     assert!(!row_of("space-1").contains('─'), "{}", row_of("space-1"));
     assert!(
-        row_of("space-2").contains("   ├─ "),
+        row_of("space-2").starts_with(" ├─ "),
         "{}",
         row_of("space-2")
     );
     assert!(
-        row_of("space-4").contains("   │  └─ "),
+        row_of("space-4").starts_with(" │  └─ "),
         "{}",
         row_of("space-4")
     );
     assert!(
-        row_of("space-3").contains("   └─ "),
+        row_of("space-3").starts_with(" └─ "),
         "{}",
         row_of("space-3")
     );

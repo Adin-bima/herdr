@@ -1,5 +1,6 @@
 use super::super::space_layout::{
-    continuation_prefix, resolve_sections, SpaceBody, SpaceLayoutInputs, SpaceRow, SpaceSource,
+    continuation_prefix, first_row_prefix_width, resolve_sections, SpaceBody, SpaceLayoutInputs,
+    SpaceRow, SpaceSource,
 };
 use super::super::space_list::{tree_collapse_key, tree_prefix, SpaceListMode, SpaceListView};
 use super::*;
@@ -850,6 +851,25 @@ pub(in crate::client::shell) fn render_workspace_rows(
             x = x.saturating_add(1);
         } else {
             x = x.saturating_add(3);
+        }
+        // An expanded tree parent continues its own guide down through its
+        // wrapped label rows, so the line from its dot reaches the first child.
+        if row_index > 0 && entry.tree_toggle == Some(false) {
+            let dot_x = area.x.saturating_add(if entry.indented {
+                first_row_prefix_width(entry) as u16
+            } else {
+                1
+            });
+            if dot_x < x && dot_x < area.right() {
+                put_segment(
+                    buffer,
+                    dot_x,
+                    y,
+                    area.right(),
+                    "│",
+                    Style::default().fg(palette.overlay0),
+                );
+            }
         }
         let highlighted = focused || dragged;
         let workspace_style = if entry.dimmed {
