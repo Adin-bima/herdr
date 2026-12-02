@@ -47,8 +47,13 @@ hand them to an agent as a mention. Nothing is editable in the TUI.
    - `Open in file manager` (reveal: `xdg-open` on the parent dir; directory → the dir
      itself), `Open with default app` (`xdg-open` on the file). Reuse
      `crate::platform::open_url`.
-7. Small file filter in the panel header (`/` while the panel is focused), same
-   behavior as space search.
+7. **File search** (user 2026-12-02): always-visible `search files` field at the top
+   of the panel (same behavior as the space search field). Recursive,
+   case-insensitive name/path search under the root, mirroring Adinverse Studio
+   `FileSearch.svelte` + `filesOf` (list cached per root, max 50 000). Walk runs off
+   the render/input path, skips `.git`, `node_modules`, `target`, `.worktrees`, does
+   not follow directory symlinks. Enter/click opens the viewer; right-click gives the
+   same context menu.
 
 ## Non-goals
 
