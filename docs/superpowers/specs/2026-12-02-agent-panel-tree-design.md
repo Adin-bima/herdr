@@ -1,4 +1,4 @@
-# Agent panel: tree mode (follows the space tree)
+# Agent panel: tree mode (follows the space tree) + search field
 
 Fork-only feature for `Adin-bima/herdr`. Date: 2026-12-02.
 Builds on `2026-11-30-space-list-orchestrator-tree-design.md` (parent ids already
@@ -38,11 +38,12 @@ The panel gets the same Tree mode the space list has.
   like the space layout cache.
 - Agents hidden in Tree mode with no way to reach them.
 
-## Open question for the user
-
-- "Search di spaces juga" (2026-12-02): space search already exists (`/` in the
-  space list, commit 5af9ced7). Confirm whether the Agents panel should get the same
-  `/` filter. Not built until confirmed.
+5. **Always-visible search field** on the row under the Agents header, same as the
+   space list (commit 128e1d8e on feat/space-search-button): placeholder
+   `search agents`, click opens it from any mode, typing filters by agent name,
+   space label and space number, Enter focuses the selected agent, Esc closes. In
+   Tree mode, ancestors of a match stay visible but dimmed (same rule as space
+   search). Confirmed by the user 2026-12-02.
 
 ## Acceptance
 
