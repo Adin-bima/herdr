@@ -62,6 +62,78 @@ pub(super) fn endpoint_accepts_local_images(
     active_surface_available && (remote_client_process || !endpoint_id.is_local())
 }
 
+/// True when the active surface runs on this machine, so clipboard files and
+/// images can be handed to the pane as local paths.
+#[cfg(unix)]
+pub(super) fn endpoint_accepts_local_paths(
+    remote_client_process: bool,
+    endpoint_id: &super::endpoint::ClientEndpointId,
+    active_surface_available: bool,
+) -> bool {
+    active_surface_available && !remote_client_process && endpoint_id.is_local()
+}
+
+/// What a paste trigger finds on the local clipboard.
+#[cfg(unix)]
+pub(super) enum LocalClipboardPaste {
+    /// Files copied in a file manager, already shell-quoted and space-joined.
+    Paths(String),
+    /// Image data (e.g. a screenshot); the server stages it and pastes its path.
+    Image(crate::platform::ClipboardImage),
+}
+
+#[cfg(unix)]
+pub(super) fn read_local_clipboard_paste() -> Option<LocalClipboardPaste> {
+    let targets = crate::platform::read_clipboard_targets()?;
+    if targets
+        .iter()
+        .any(|target| target == "text/uri-list" || target == "x-special/gnome-copied-files")
+    {
+        if let Some(paths) = crate::platform::read_clipboard_file_paths() {
+            info!(count = paths.len(), "pasting copied files as paths");
+            return Some(LocalClipboardPaste::Paths(shell_join_paths(&paths)));
+        }
+    }
+    if targets.iter().any(|target| target.starts_with("image/")) {
+        return crate::platform::read_clipboard_image().map(LocalClipboardPaste::Image);
+    }
+    None
+}
+
+/// Joins paths with spaces, single-quoting any path a POSIX shell would split.
+#[cfg(unix)]
+pub(super) fn shell_join_paths(paths: &[PathBuf]) -> String {
+    paths
+        .iter()
+        .map(|path| shell_quote(&path.to_string_lossy()))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[cfg(unix)]
+fn shell_quote(text: &str) -> String {
+    let safe = !text.is_empty()
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"/._+-:@%,=".contains(&b));
+    if safe {
+        text.to_owned()
+    } else {
+        format!("'{}'", text.replace('\'', r"'\''"))
+    }
+}
+
+/// Wraps text as one bracketed paste so the shell input path delivers it like
+/// a terminal paste.
+#[cfg(unix)]
+pub(super) fn bracketed_paste_bytes(text: &str) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(text.len() + 12);
+    bytes.extend_from_slice(b"\x1b[200~");
+    bytes.extend_from_slice(text.as_bytes());
+    bytes.extend_from_slice(b"\x1b[201~");
+    bytes
+}
+
 #[cfg(unix)]
 pub(super) fn should_bridge_clipboard_image_paste(
     data: &[u8],
@@ -250,5 +322,31 @@ fn recognized_image_extension(extension: &str) -> Option<&'static str> {
         Some("bmp")
     } else {
         None
+    }
+}
+
+#[cfg(all(test, unix))]
+mod local_paste_tests {
+    use super::*;
+
+    #[test]
+    fn shell_join_paths_quotes_only_unsafe_paths() {
+        let paths = vec![
+            PathBuf::from("/tmp/plain-file_1.png"),
+            PathBuf::from("/home/u/My Shots/a.png"),
+            PathBuf::from("/tmp/it's.txt"),
+        ];
+        assert_eq!(
+            shell_join_paths(&paths),
+            r"/tmp/plain-file_1.png '/home/u/My Shots/a.png' '/tmp/it'\''s.txt'"
+        );
+    }
+
+    #[test]
+    fn bracketed_paste_bytes_wraps_text() {
+        assert_eq!(
+            bracketed_paste_bytes("/tmp/a"),
+            b"\x1b[200~/tmp/a\x1b[201~".to_vec()
+        );
     }
 }

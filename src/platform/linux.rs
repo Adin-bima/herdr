@@ -930,6 +930,62 @@ pub fn read_clipboard_image() -> Option<ClipboardImage> {
     None
 }
 
+/// MIME types the clipboard offers right now. `None` when no clipboard tool answered.
+pub fn read_clipboard_targets() -> Option<Vec<String>> {
+    let deadline = std::time::Instant::now() + clipboard::TIMEOUT;
+    let mut commands: Vec<(&str, &[&str])> = Vec::new();
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        commands.push(("wl-paste", &["--list-types"]));
+    }
+    if std::env::var_os("DISPLAY").is_some() {
+        commands.push(("xclip", &["-selection", "clipboard", "-t", "TARGETS", "-o"]));
+    }
+    for (program, args) in commands {
+        let mut command = Command::new(program);
+        command.args(args);
+        let Ok(bytes) = clipboard::run(command, None, 64 * 1024, deadline) else {
+            continue;
+        };
+        let targets: Vec<String> = String::from_utf8_lossy(&bytes)
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect();
+        if !targets.is_empty() {
+            return Some(targets);
+        }
+    }
+    None
+}
+
+/// Local paths of files copied in a file manager (`text/uri-list`).
+pub fn read_clipboard_file_paths() -> Option<Vec<std::path::PathBuf>> {
+    let deadline = std::time::Instant::now() + clipboard::TIMEOUT;
+    let mut commands: Vec<(&str, &[&str])> = Vec::new();
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        commands.push(("wl-paste", &["--no-newline", "--type", "text/uri-list"]));
+    }
+    if std::env::var_os("DISPLAY").is_some() {
+        commands.push((
+            "xclip",
+            &["-selection", "clipboard", "-t", "text/uri-list", "-o"],
+        ));
+    }
+    for (program, args) in commands {
+        let mut command = Command::new(program);
+        command.args(args);
+        let Ok(bytes) = clipboard::run(command, None, 1024 * 1024, deadline) else {
+            continue;
+        };
+        let paths = super::parse_file_uri_list(&String::from_utf8_lossy(&bytes));
+        if !paths.is_empty() {
+            return Some(paths);
+        }
+    }
+    None
+}
+
 fn read_wsl_clipboard_image_with_command_until(
     mut command: impl FnMut(&str) -> Command,
     deadline: std::time::Instant,

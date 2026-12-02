@@ -481,6 +481,46 @@ pub struct ClipboardImage {
     pub extension: &'static str,
 }
 
+/// Parses a `text/uri-list` payload into local file paths. Comment lines,
+/// non-`file:` URIs and remote hosts are skipped.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(crate) fn parse_file_uri_list(text: &str) -> Vec<std::path::PathBuf> {
+    text.lines()
+        .map(|line| line.trim_end_matches('\r').trim())
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .filter_map(|line| {
+            let rest = line.strip_prefix("file://")?;
+            let path = if rest.starts_with('/') {
+                rest
+            } else {
+                let host_end = rest.find('/')?;
+                if !rest[..host_end].eq_ignore_ascii_case("localhost") {
+                    return None;
+                }
+                &rest[host_end..]
+            };
+            percent_decode(path).map(std::path::PathBuf::from)
+        })
+        .collect()
+}
+
+fn percent_decode(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let hex = text.get(index + 1..index + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum LimitedRead {
     Empty,
@@ -798,6 +838,23 @@ fn child_exit_classification_only_checkpoints_interruptions() {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_file_uri_list_decodes_local_files_only() {
+        let text = "# comment\r\nfile:///home/u/My%20Shots/a.png\r\nfile://localhost/tmp/b.txt\nfile://otherhost/x\nhttps://example.com/c\n";
+        assert_eq!(
+            parse_file_uri_list(text),
+            vec![
+                std::path::PathBuf::from("/home/u/My Shots/a.png"),
+                std::path::PathBuf::from("/tmp/b.txt"),
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_file_uri_list_skips_broken_escapes() {
+        assert!(parse_file_uri_list("file:///tmp/bad%zz").is_empty());
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

@@ -5695,3 +5695,13 @@ mod tests {
         }
     }
 }
+
+/// Unsupported platform stub.
+pub fn read_clipboard_targets() -> Option<Vec<String>> {
+    None
+}
+
+/// Unsupported platform stub.
+pub fn read_clipboard_file_paths() -> Option<Vec<std::path::PathBuf>> {
+    None
+}

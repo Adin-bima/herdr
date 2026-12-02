@@ -114,13 +114,16 @@ use attach::direct_attach_pixel_mouse;
 use attach::AttachEscapeState;
 #[cfg(unix)]
 use attach::{write_attach_semantic_action, AttachInputAction};
+#[cfg(unix)]
+use clipboard_images::{
+    bracketed_paste_bytes, endpoint_accepts_local_paths, read_image_file_from_terminal_drop,
+    read_local_clipboard_paste, should_bridge_clipboard_image_paste, LocalClipboardPaste,
+};
 use clipboard_images::{
     client_remote_image_paste_key, endpoint_accepts_local_images, write_remote_image_to_server,
 };
 #[cfg(windows)]
 use clipboard_images::{read_image_file_from_client_events, should_bridge_clipboard_image_events};
-#[cfg(unix)]
-use clipboard_images::{read_image_file_from_terminal_drop, should_bridge_clipboard_image_paste};
 pub use errors::ClientError;
 #[cfg(test)]
 use frame_output::{clear_received_kitty_graphics, kitty_graphics_image_ids};
@@ -850,8 +853,13 @@ async fn run_client_loop(
             }
             ClientLoopEvent::EndpointCatalog(reload) => pending_catalog = Some(reload),
             #[cfg(unix)]
-            ClientLoopEvent::StdinInput(data) => {
+            ClientLoopEvent::StdinInput(mut data) => {
                 let image_bridge_active = endpoint_accepts_local_images(
+                    is_remote_client,
+                    write_stream.active_id(),
+                    write_stream.active_surface_available(),
+                );
+                let local_paths_active = endpoint_accepts_local_paths(
                     is_remote_client,
                     write_stream.active_id(),
                     write_stream.active_surface_available(),
@@ -869,6 +877,29 @@ async fn run_client_loop(
                         .as_ref()
                         .and_then(|shell| shell.clipboard_image_target());
                     if let Some(target) = image_target.clone() {
+                        if local_paths_active
+                            && should_bridge_clipboard_image_paste(
+                                &data,
+                                true,
+                                state.remote_image_paste_key,
+                            )
+                        {
+                            match read_local_clipboard_paste() {
+                                Some(LocalClipboardPaste::Image(image)) => {
+                                    write_remote_image_to_server(
+                                        &mut write_stream,
+                                        target,
+                                        image,
+                                        "local clipboard paste",
+                                    )?;
+                                    continue;
+                                }
+                                Some(LocalClipboardPaste::Paths(text)) => {
+                                    data = bracketed_paste_bytes(&text);
+                                }
+                                None => {}
+                            }
+                        }
                         if should_bridge_clipboard_image_paste(
                             &data,
                             image_bridge_active,
@@ -1006,6 +1037,28 @@ async fn run_client_loop(
                     if let Some((width_px, height_px)) = reported_cell_size_from_events(&events) {
                         store_reported_cell_size(&reported_cell_size, width_px, height_px);
                     }
+                    data
+                };
+                let data = if local_paths_active
+                    && should_bridge_clipboard_image_paste(
+                        &data,
+                        true,
+                        state.remote_image_paste_key,
+                    ) {
+                    match read_local_clipboard_paste() {
+                        Some(LocalClipboardPaste::Image(image)) => {
+                            write_remote_image_to_server(
+                                &mut write_stream,
+                                crate::protocol::ClientClipboardImageTarget::DirectTerminal,
+                                image,
+                                "local clipboard paste",
+                            )?;
+                            continue;
+                        }
+                        Some(LocalClipboardPaste::Paths(text)) => text.into_bytes(),
+                        None => data,
+                    }
+                } else {
                     data
                 };
                 if should_bridge_clipboard_image_paste(
