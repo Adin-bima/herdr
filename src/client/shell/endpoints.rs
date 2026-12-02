@@ -46,13 +46,17 @@ pub(crate) enum ClientEndpointFocusTarget {
 impl ClientShellState {
     pub(crate) fn set_endpoint_catalog(&mut self, profiles: &[SavedSshEndpoint]) {
         let mut next = Vec::with_capacity(profiles.len().saturating_add(1));
-        let local = self
+        // Every local session endpoint survives a machine catalog change.
+        let mut locals = self
             .endpoints
             .iter()
-            .find(|endpoint| endpoint.endpoint_id.is_local())
+            .filter(|endpoint| endpoint.endpoint_id.is_local())
             .cloned()
-            .unwrap_or_else(local_endpoint);
-        next.push(local);
+            .collect::<Vec<_>>();
+        if locals.is_empty() {
+            locals.push(local_endpoint());
+        }
+        next.extend(locals);
         for profile in profiles {
             let endpoint_id = ClientEndpointId::Ssh(profile.id.clone());
             let previous = self
@@ -102,11 +106,12 @@ impl ClientShellState {
                 .any(|endpoint| &endpoint.endpoint_id == endpoint_id)
         });
         self.endpoints = next;
+        self.order_local_endpoints();
     }
 
     pub(crate) fn select_unavailable_local(&mut self) {
         self.reset_endpoint_projection();
-        self.active_endpoint_id = ClientEndpointId::Local;
+        self.active_endpoint_id = self.presented_local_endpoint().clone();
         self.mode = ClientShellMode::Terminal;
         self.snapshot = None;
         self.graphics.set_scope("local:unavailable");
@@ -247,6 +252,7 @@ impl ClientShellState {
         if let Some((_, pane_id)) = pending_agent_reveal {
             self.reveal_endpoint_agent(endpoint_id, &pane_id, agent_body_height);
         }
+        self.present_local_endpoint(endpoint_id);
         true
     }
 
@@ -475,7 +481,7 @@ impl ClientShellState {
     }
 
     pub(crate) fn multi_endpoint_active(&self) -> bool {
-        self.endpoints.len() > 1
+        self.presented_endpoints().len() > 1
     }
 
     #[cfg(test)]

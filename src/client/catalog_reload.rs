@@ -57,7 +57,7 @@ pub(super) fn apply_profiles(
     }
     catalog.ssh = profiles;
     if active_removed {
-        endpoints.select_unavailable_local();
+        endpoints.select_unavailable(catalog.local_endpoint_id());
         catalog.select_local();
         state.freeze_presentation();
         if let Some(shell) = state.shell.as_mut() {

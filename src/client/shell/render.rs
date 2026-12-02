@@ -10,7 +10,9 @@ mod tabs;
 pub(super) use super::agent_sidebar::{ordered_agent_pane_ids, render_agent_panel};
 pub(super) use super::aggregate_navigation::navigator_rows as client_navigator_rows;
 pub(in crate::client) use overlays::{button, panel, popup, row};
-pub(super) use overlays::{render_client_overlay, render_context_menu, render_global_menu};
+pub(super) use overlays::{
+    render_client_overlay, render_context_menu, render_global_menu, OverlayRender,
+};
 pub(super) use sidebar::{render_collapsed_sidebar, render_sidebar, workspace_entries};
 pub(super) use tabs::{render_tab_bar, tab_bar_status_width};
 
@@ -246,6 +248,9 @@ pub(super) struct ShellRenderState<'a> {
     pub(super) sidebar_section_split: f32,
     pub(super) space_list_mode: super::space_list::SpaceListMode,
     pub(super) space_search: Option<&'a super::space_search::SpaceSearch>,
+    /// Local session name shown by the switcher row, and whether its dropdown is open.
+    pub(super) session_label: &'a str,
+    pub(super) session_menu_open: bool,
     pub(super) space_layout: &'a super::space_layout::SpaceLayoutCache,
     pub(super) agent_panel: super::agent_tree::AgentPanelView<'a>,
     pub(super) snapshot_epoch: u64,
@@ -298,6 +303,7 @@ pub(super) fn render_shell(
             render_collapsed_sidebar(
                 buffer,
                 layout.sidebar,
+                state.active_endpoint_id,
                 snapshot,
                 config,
                 state

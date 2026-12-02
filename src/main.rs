@@ -178,6 +178,7 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # toggle_space_tree = ""           # unbound; switch the space list between list and tree
 # search_spaces = ""               # unbound; search the space list
 # toggle_files = "prefix+e"        # show or hide the files panel
+# switch_session = ""              # unbound; open the local session switcher
 # focus_pane_left = "prefix+h"
 # focus_pane_down = "prefix+j"
 # focus_pane_up = "prefix+k"

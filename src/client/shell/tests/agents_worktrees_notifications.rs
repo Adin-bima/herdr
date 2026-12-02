@@ -12,7 +12,7 @@ fn mouse_hits_use_stable_workspace_tab_and_pane_ids() {
         state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
             column: 2,
-            row: 2,
+            row: 3,
             modifiers: KeyModifiers::empty(),
         })]);
     assert!(workspace_down.actions.is_empty());
@@ -20,7 +20,7 @@ fn mouse_hits_use_stable_workspace_tab_and_pane_ids() {
         state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
             kind: MouseEventKind::Up(MouseButton::Left),
             column: 2,
-            row: 2,
+            row: 3,
             modifiers: KeyModifiers::empty(),
         })]);
     assert!(workspace.requests.is_empty());

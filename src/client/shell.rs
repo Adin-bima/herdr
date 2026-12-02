@@ -35,6 +35,8 @@ mod overlay_input;
 mod preferences;
 mod render;
 mod scroll;
+mod session_switcher;
+pub(crate) use session_switcher::{ClientSessionEntry, ClientSessionRequest};
 mod settings;
 mod space_layout;
 mod space_list;
@@ -285,3 +287,9 @@ fn blit_pane_surface(target: &mut FrameData, source: &FrameData, area: Rect) {
 
 #[cfg(test)]
 mod tests;
+
+/// A representative snapshot for tests outside the shell module.
+#[cfg(test)]
+pub(crate) fn test_snapshot() -> ClientShellSnapshot {
+    tests::snapshot()
+}

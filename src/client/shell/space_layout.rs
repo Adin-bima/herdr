@@ -501,7 +501,7 @@ impl ClientShellState {
         if self.sidebar_collapsed {
             return;
         }
-        self.refresh_space_sections(sidebar, self.endpoints.len() > 1);
+        self.refresh_space_sections(sidebar, self.multi_endpoint_active());
     }
 
     /// `machines` selects the multi-machine sidebar layout.
@@ -532,7 +532,7 @@ impl ClientShellState {
         };
         let sources = if machines {
             machine_sources(
-                &self.endpoints,
+                &self.endpoints[..self.presented_endpoints().len()],
                 &self.collapsed_endpoints,
                 &self.collapsed_groups,
                 &self.remote_collapsed_groups,
@@ -557,9 +557,10 @@ impl ClientShellState {
 
     /// Fresh mobile switcher sections for the next frame.
     pub(super) fn refresh_mobile_space_layout(&mut self, content_width: u16) {
+        let presented = self.presented_endpoints().len();
         let cache = &mut self.space_layout;
         let mut built = 0;
-        for endpoint in &self.endpoints {
+        for endpoint in &self.endpoints[..presented] {
             let Some(snapshot) = endpoint.snapshot.as_deref() else {
                 continue;
             };

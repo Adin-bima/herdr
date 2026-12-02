@@ -265,6 +265,14 @@ pub(super) fn render_expanded(
         config,
         hits,
     );
+    super::session_switcher::render_session_row(
+        buffer,
+        workspace_area,
+        state.session_label,
+        state.session_menu_open,
+        config,
+        hits,
+    );
     super::sidebar::render_space_search_row(
         buffer,
         workspace_area,

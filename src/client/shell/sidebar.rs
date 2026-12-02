@@ -52,6 +52,7 @@ pub(in crate::client::shell) fn collapsed_sidebar_sections(
 pub(crate) fn render_collapsed_sidebar(
     buffer: &mut Buffer,
     area: Rect,
+    endpoint_id: &ClientEndpointId,
     snapshot: &ClientShellSnapshot,
     config: &ClientShellConfig,
     selected_workspace_id: Option<&str>,
@@ -108,7 +109,7 @@ pub(crate) fn render_collapsed_sidebar(
         );
         hits.workspaces.push(WorkspaceHit {
             rect,
-            endpoint_id: ClientEndpointId::Local,
+            endpoint_id: endpoint_id.clone(),
             workspace_id: workspace.workspace_id.clone(),
             indented: false,
             group_toggle: None,
@@ -258,8 +259,8 @@ pub(in crate::client::shell) fn render_space_header(
     }
 }
 
-/// Query row under the header while search is open: `/ text`, with the cursor
-/// cell highlighted.
+/// Search row under the session switcher: a `search spaces` placeholder, or
+/// `/ text` with the cursor cell highlighted while search is open.
 pub(in crate::client::shell) fn render_space_search_row(
     buffer: &mut Buffer,
     workspace_area: Rect,
@@ -271,7 +272,7 @@ pub(in crate::client::shell) fn render_space_search_row(
     if workspace_area.height < WORKSPACE_HEADER_ROWS || workspace_area.width < 3 {
         return;
     }
-    let y = workspace_area.y + 1;
+    let y = workspace_area.y + 2;
     // The field is always visible; clicking it opens search, even from a pane.
     if config.mouse_capture {
         hits.space_search = Rect::new(workspace_area.x, y, workspace_area.width, 1);
@@ -361,6 +362,14 @@ pub(crate) fn render_sidebar(
         workspace_area,
         " spaces",
         state.space_list_mode,
+        config,
+        hits,
+    );
+    super::super::session_switcher::render_session_row(
+        buffer,
+        workspace_area,
+        state.session_label,
+        state.session_menu_open,
         config,
         hits,
     );
@@ -479,7 +488,7 @@ pub(crate) fn render_sidebar(
             render_parent_group_toggle(buffer, rect, snapshot, entry, &view, palette);
         hits.workspaces.push(WorkspaceHit {
             rect,
-            endpoint_id: ClientEndpointId::Local,
+            endpoint_id: state.active_endpoint_id.clone(),
             workspace_id: workspace.workspace_id.clone(),
             indented: entry.indented,
             group_toggle,

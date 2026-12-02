@@ -26,6 +26,13 @@ pub(super) enum ClientLoopEvent {
     EndpointSupervisor(endpoint::EndpointSupervisorEvent),
     EndpointCatalog(Result<Vec<endpoint::SavedSshEndpoint>, String>),
     HostPower(crate::platform::HostPowerEvent),
+    /// Local sessions listed for the session switcher.
+    SessionList(Result<Vec<shell::ClientSessionEntry>, String>),
+    /// A local session's server is running (or could not be started) for a switch.
+    SessionReady {
+        name: String,
+        result: Result<(), String>,
+    },
     ActivateEndpoint {
         endpoint_id: endpoint::ClientEndpointId,
         target: Option<shell::ClientEndpointFocusTarget>,

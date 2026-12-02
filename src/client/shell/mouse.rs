@@ -1415,6 +1415,36 @@ impl ClientShellState {
             }
             return;
         }
+        if matches!(self.overlay, Some(ClientShellOverlay::SessionMenu(_))) {
+            let row_hit = self
+                .hits
+                .session_menu_rows
+                .iter()
+                .find(|(rect, _)| super::contains(*rect, point))
+                .copied();
+            match mouse.kind {
+                MouseEventKind::Moved => {
+                    if let (Some((_, index)), Some(ClientShellOverlay::SessionMenu(menu))) =
+                        (row_hit, self.overlay.as_mut())
+                    {
+                        menu.highlighted = index;
+                        outcome.repaint = true;
+                    }
+                }
+                MouseEventKind::Down(MouseButton::Left) => {
+                    if let Some((_, index)) = row_hit {
+                        self.activate_session_menu_item(index, outcome);
+                    } else {
+                        // Clicking the switcher row again closes the dropdown too.
+                        self.overlay = None;
+                        self.reconcile_input_source();
+                        outcome.repaint = true;
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
         if matches!(self.overlay, Some(ClientShellOverlay::ContextMenu(_))) {
             let row_hit = self
                 .hits
@@ -2024,6 +2054,10 @@ impl ClientShellState {
                             }
                         }
                     }
+                    return;
+                }
+                if super::contains(self.hits.session_switcher, point) {
+                    self.toggle_session_menu(outcome);
                     return;
                 }
                 if super::contains(self.hits.space_search, point) {

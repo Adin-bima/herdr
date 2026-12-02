@@ -28,6 +28,9 @@ impl ClientShellState {
             crate::input::KeybindMatch::Action(crate::input::KeybindAction::ToggleFiles) => {
                 self.toggle_files_panel(outcome);
             }
+            crate::input::KeybindMatch::Action(crate::input::KeybindAction::SwitchSession) => {
+                self.toggle_session_menu(outcome);
+            }
             crate::input::KeybindMatch::Action(action) => {
                 if self.workspace_preview_action_blocked()
                     && matches!(

@@ -117,7 +117,7 @@ impl ClientShellState {
             KeybindAction::PreviousWorkspace | KeybindAction::NextWorkspace
         ) {
             let workspaces = self
-                .endpoints
+                .presented_endpoints()
                 .iter()
                 .filter(|endpoint| endpoint.status == ClientEndpointStatus::Online)
                 .flat_map(|endpoint| {
@@ -174,7 +174,7 @@ impl ClientShellState {
             KeybindAction::PreviousAgent | KeybindAction::NextAgent | KeybindAction::FocusAgent(_)
         ) {
             let agents = super::aggregate_navigation::online_agent_targets(
-                &self.endpoints,
+                self.presented_endpoints(),
                 &self.active_endpoint_id,
                 self.config.agent_panel_sort,
             );

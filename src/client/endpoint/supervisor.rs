@@ -125,18 +125,47 @@ impl EndpointSupervisors {
     }
 
     pub(crate) fn add_local(&mut self, path: PathBuf, generation: Option<u64>, now: Instant) {
+        self.add_local_endpoint(ClientEndpointId::Local, path, generation, now);
+    }
+
+    /// Supervises a local-socket endpoint: the launch session or another local session.
+    pub(crate) fn add_local_endpoint(
+        &mut self,
+        endpoint_id: ClientEndpointId,
+        path: PathBuf,
+        generation: Option<u64>,
+        now: Instant,
+    ) {
+        debug_assert!(endpoint_id.is_local());
         let mut state = ReconnectState::new(ConnectTarget::Local(path), now);
         state.generation = generation;
         if generation.is_some() {
             state.next_attempt = None;
         }
-        if let Some(previous) = self.endpoints.insert(ClientEndpointId::Local, state) {
+        if let Some(previous) = self.endpoints.insert(endpoint_id.clone(), state) {
             if !previous.completed.load(Ordering::Acquire) {
                 self.retired
-                    .entry(ClientEndpointId::Local)
+                    .entry(endpoint_id)
                     .or_insert_with(|| Arc::clone(&previous.completed));
             }
         }
+    }
+
+    pub(crate) fn contains(&self, endpoint_id: &ClientEndpointId) -> bool {
+        self.endpoints.contains_key(endpoint_id)
+    }
+
+    /// Stops supervising an endpoint; an unfinished attempt keeps its teardown barrier.
+    pub(crate) fn remove(&mut self, endpoint_id: &ClientEndpointId) -> bool {
+        let Some(previous) = self.endpoints.remove(endpoint_id) else {
+            return false;
+        };
+        if !previous.completed.load(Ordering::Acquire) {
+            self.retired
+                .entry(endpoint_id.clone())
+                .or_insert_with(|| Arc::clone(&previous.completed));
+        }
+        true
     }
 
     pub(crate) fn reconcile_profiles(
@@ -1194,5 +1223,25 @@ mod tests {
             supervisors.endpoints[&endpoint_id].next_attempt,
             Some(now + Duration::from_secs(30))
         );
+    }
+
+    #[test]
+    fn local_sessions_are_supervised_and_removed_independently() {
+        let now = Instant::now();
+        let mut supervisors = EndpointSupervisors::new(&[], now);
+        supervisors.add_local(PathBuf::from("local.sock"), Some(1), now);
+        let session = ClientEndpointId::LocalSession("work".into());
+        supervisors.add_local_endpoint(session.clone(), PathBuf::from("work.sock"), None, now);
+        assert!(supervisors.contains(&session));
+        assert_eq!(supervisors.endpoints[&session].next_attempt, Some(now));
+        supervisors.endpoints.get_mut(&session).unwrap().generation = Some(7);
+        // A local session keeps local retry semantics.
+        assert!(supervisors.record_status(&session, 7, ClientEndpointStatus::Attention, now));
+        assert!(supervisors.endpoints[&session].next_attempt.is_none());
+        assert!(supervisors.remove(&session));
+        assert!(!supervisors.contains(&session));
+        assert!(!supervisors.record_status(&session, 7, ClientEndpointStatus::Online, now));
+        assert!(!supervisors.remove(&session));
+        assert!(supervisors.contains(&ClientEndpointId::Local));
     }
 }

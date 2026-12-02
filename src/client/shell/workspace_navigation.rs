@@ -102,7 +102,7 @@ impl ClientShellState {
         let empty_collapsed_groups = HashSet::new();
         let filter = self.space_filter();
         let mut targets = Vec::new();
-        for endpoint in &self.endpoints {
+        for endpoint in self.presented_endpoints() {
             if endpoint.status != ClientEndpointStatus::Online {
                 continue;
             }
@@ -153,7 +153,7 @@ impl ClientShellState {
         };
         let target = targets.swap_remove(next);
         self.collapsed_endpoints.remove(&target.endpoint_id);
-        if self.endpoints.len() == 1 && !mobile {
+        if self.presented_endpoints().len() == 1 && !mobile {
             self.reveal_workspace(&target.workspace_id);
         }
         self.navigate_workspace_id = Some(target);

@@ -56,6 +56,7 @@ pub(crate) enum KeybindAction {
     ToggleSpaceTree,
     SearchSpaces,
     ToggleFiles,
+    SwitchSession,
     CopyMode,
     Zoom,
     EnterResizeMode,
@@ -128,6 +129,7 @@ pub(crate) fn resolve_non_indexed_action(
         (&keybinds.toggle_space_tree, KeybindAction::ToggleSpaceTree),
         (&keybinds.search_spaces, KeybindAction::SearchSpaces),
         (&keybinds.toggle_files, KeybindAction::ToggleFiles),
+        (&keybinds.switch_session, KeybindAction::SwitchSession),
         (&keybinds.copy_mode, KeybindAction::CopyMode),
         (&keybinds.focus_pane_left, KeybindAction::FocusPaneLeft),
         (&keybinds.focus_pane_down, KeybindAction::FocusPaneDown),
@@ -290,6 +292,22 @@ mod tests {
                 &TerminalKey::new(KeyCode::Char('s'), KeyModifiers::SHIFT)
             ),
             Some(KeybindMatch::Action(KeybindAction::SearchSpaces))
+        ));
+    }
+
+    #[test]
+    fn switch_session_is_unbound_by_default_and_configurable() {
+        let keybinds = crate::config::Config::default().keybinds();
+        assert!(keybinds.switch_session.bindings.is_empty());
+        let config: crate::config::Config =
+            toml::from_str("[keys]\nswitch_session = \"prefix+shift+w\"").unwrap();
+        assert!(config.collect_diagnostics().is_empty());
+        assert!(matches!(
+            resolve_prefix_binding(
+                &config.keybinds(),
+                &TerminalKey::new(KeyCode::Char('w'), KeyModifiers::SHIFT)
+            ),
+            Some(KeybindMatch::Action(KeybindAction::SwitchSession))
         ));
     }
 
