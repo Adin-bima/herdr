@@ -2031,6 +2031,14 @@ impl ClientShellState {
                     self.toggle_space_list_mode(outcome);
                     return;
                 }
+                if super::contains(self.hits.agent_search, point) {
+                    self.open_agent_search(outcome);
+                    return;
+                }
+                if super::contains(self.hits.agent_mode_toggle, point) {
+                    self.toggle_agent_panel_mode(outcome);
+                    return;
+                }
                 if super::contains(self.hits.agent_sort_toggle, point) {
                     let sort = match self.config.agent_panel_sort {
                         crate::config::AgentPanelSortConfig::Spaces => {
@@ -2151,6 +2159,16 @@ impl ClientShellState {
                     return;
                 }
                 if self.handle_endpoint_agent_click(point, outcome) {
+                    return;
+                }
+                let agent_tree_toggle = self
+                    .hits
+                    .agent_tree_toggles
+                    .iter()
+                    .find(|(rect, _)| super::contains(*rect, point))
+                    .map(|(_, pane_id)| pane_id.clone());
+                if let Some(pane_id) = agent_tree_toggle {
+                    self.toggle_agent_tree_row(&pane_id, outcome);
                     return;
                 }
                 let agent_pane_id = self

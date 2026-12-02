@@ -75,6 +75,7 @@ impl ClientShellState {
             self.navigate_workspace_id = self.focused_navigation_target();
             self.reveal_navigation_workspace = true;
         }
+        self.agent_search = None;
         self.space_search = Some(SpaceSearch {
             query: TextEditor::default(),
         });

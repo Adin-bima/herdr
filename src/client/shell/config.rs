@@ -96,6 +96,9 @@ impl ClientShellState {
                 .agent_panel_sort_manual
                 .then_some(self.config.agent_panel_sort),
             space_list_mode: self.space_list_mode_manual.then_some(self.space_list_mode),
+            agent_panel_mode: self
+                .agent_panel_mode_manual
+                .then_some(self.agent_panel_mode),
             collapsed_groups,
             remote_collapsed_groups,
         };

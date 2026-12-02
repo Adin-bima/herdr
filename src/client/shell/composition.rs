@@ -42,6 +42,8 @@ impl ClientShellState {
             && layout.sidebar.width > 0
             && self.endpoint_status(&self.active_endpoint_id) == Some(ClientEndpointStatus::Online);
         self.refresh_space_sections(sidebar, !local_sidebar);
+        self.close_hidden_agent_search();
+        self.refresh_agent_panel();
         let valid_navigation_target = self.mode == ClientShellMode::Navigate
             && self
                 .navigate_workspace_id
@@ -55,6 +57,7 @@ impl ClientShellState {
             });
         let local_snapshot = self.snapshot.as_deref().filter(|_| local_sidebar);
         let search_visible = self.space_search_visible();
+        let agent_search_visible = self.agent_search_visible();
         let mut render_state = render::ShellRenderState {
             machine_diagnostics: &self.machine_diagnostics,
             endpoints: &self.endpoints,
@@ -72,6 +75,13 @@ impl ClientShellState {
             space_list_mode: self.space_list_mode,
             space_search: self.space_search.as_ref().filter(|_| search_visible),
             space_layout: &self.space_layout,
+            agent_panel: super::agent_tree::AgentPanelView {
+                mode: self.agent_panel_mode,
+                search: self.agent_search.as_ref().filter(|_| agent_search_visible),
+                collapsed: &self.agent_tree_collapsed,
+                cache: &self.agent_panel_cache,
+                snapshot_epoch: self.snapshot_epoch,
+            },
             snapshot_epoch: self.snapshot_epoch,
             active_snapshot_generation: self.active_snapshot_generation,
             tab_drag_insert_index: None,
@@ -166,7 +176,9 @@ impl ClientShellState {
         }
         self.last_composed_size = Some((cols, rows));
         self.close_hidden_space_search();
+        self.close_hidden_agent_search();
         let search_visible = self.space_search_visible();
+        let agent_search_visible = self.agent_search_visible();
         let valid_navigation_target = self.mode == ClientShellMode::Navigate
             && self
                 .navigate_workspace_id
@@ -187,6 +199,7 @@ impl ClientShellState {
         }
         let layout = self.layout(cols, rows);
         self.refresh_space_layout(layout.sidebar);
+        self.refresh_agent_panel();
         if !layout.mobile_header.is_empty()
             && self.mode == ClientShellMode::Navigate
             && self.overlay.is_none()
@@ -242,6 +255,13 @@ impl ClientShellState {
                 space_list_mode: self.space_list_mode,
                 space_search: self.space_search.as_ref().filter(|_| search_visible),
                 space_layout: &self.space_layout,
+                agent_panel: super::agent_tree::AgentPanelView {
+                    mode: self.agent_panel_mode,
+                    search: self.agent_search.as_ref().filter(|_| agent_search_visible),
+                    collapsed: &self.agent_tree_collapsed,
+                    cache: &self.agent_panel_cache,
+                    snapshot_epoch: self.snapshot_epoch,
+                },
                 snapshot_epoch: self.snapshot_epoch,
                 active_snapshot_generation: self.active_snapshot_generation,
                 tab_drag_insert_index,
