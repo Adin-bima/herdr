@@ -177,6 +177,7 @@ pub(crate) fn keybind_help_groups(
                     "toggle space tree",
                 ),
                 entry(binding_label(&keybinds.search_spaces), "search spaces"),
+                entry(binding_label(&keybinds.switch_session), "switch session"),
                 entry(binding_label(&keybinds.copy_mode), "copy mode"),
                 entry(binding_label(&keybinds.zoom), "zoom pane"),
                 entry(binding_label(&keybinds.resize_mode), "resize mode"),

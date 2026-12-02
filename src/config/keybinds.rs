@@ -383,6 +383,7 @@ pub struct Keybinds {
     pub clear_pane: ActionKeybinds,
     pub toggle_space_tree: ActionKeybinds,
     pub search_spaces: ActionKeybinds,
+    pub switch_session: ActionKeybinds,
     pub copy_mode: ActionKeybinds,
     pub focus_pane_left: ActionKeybinds,
     pub focus_pane_down: ActionKeybinds,
@@ -568,6 +569,7 @@ impl Config {
             clear_pane: empty_action!(),
             toggle_space_tree: empty_action!(),
             search_spaces: empty_action!(),
+            switch_session: empty_action!(),
             copy_mode: empty_action!(),
             focus_pane_left: empty_action!(),
             focus_pane_down: empty_action!(),
@@ -718,6 +720,7 @@ impl Config {
             apply_action!(keybinds.clear_pane, clear_pane, source);
             apply_action!(keybinds.toggle_space_tree, toggle_space_tree, source);
             apply_action!(keybinds.search_spaces, search_spaces, source);
+            apply_action!(keybinds.switch_session, switch_session, source);
             apply_action!(keybinds.copy_mode, copy_mode, source);
             apply_action!(keybinds.focus_pane_left, focus_pane_left, source);
             apply_action!(keybinds.focus_pane_down, focus_pane_down, source);

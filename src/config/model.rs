@@ -417,6 +417,8 @@ pub struct KeysConfig {
     pub toggle_space_tree: BindingConfig,
     /// Search the space list. Default: unbound.
     pub search_spaces: BindingConfig,
+    /// Open the local session switcher under the space list title. Default: unbound.
+    pub switch_session: BindingConfig,
     /// Enter keyboard copy mode for the focused pane. Default: "prefix+[".
     pub copy_mode: BindingConfig,
     /// Focus the pane to the left. Default: "prefix+h".
@@ -559,6 +561,8 @@ pub(crate) struct KeysConfigOverlay {
     #[serde(skip_serializing_if = "Option::is_none")]
     search_spaces: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    switch_session: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     copy_mode: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     focus_pane_left: Option<BindingConfig>,
@@ -694,6 +698,7 @@ impl<'de> Deserialize<'de> for KeysConfig {
         apply_field!(clear_pane);
         apply_field!(toggle_space_tree);
         apply_field!(search_spaces);
+        apply_field!(switch_session);
         apply_field!(copy_mode);
         apply_field!(focus_pane_left);
         apply_field!(focus_pane_down);
@@ -801,6 +806,7 @@ impl KeysConfig {
         copy_effective_action_field!(clear_pane, keybinds.clear_pane);
         copy_effective_action_field!(toggle_space_tree, keybinds.toggle_space_tree);
         copy_effective_action_field!(search_spaces, keybinds.search_spaces);
+        copy_effective_action_field!(switch_session, keybinds.switch_session);
         copy_effective_action_field!(copy_mode, keybinds.copy_mode);
         copy_effective_action_field!(focus_pane_left, keybinds.focus_pane_left);
         copy_effective_action_field!(focus_pane_down, keybinds.focus_pane_down);
@@ -1175,6 +1181,7 @@ impl Default for KeysConfig {
             clear_pane: BindingConfig::default(),
             toggle_space_tree: BindingConfig::default(),
             search_spaces: BindingConfig::default(),
+            switch_session: BindingConfig::default(),
             copy_mode: BindingConfig::one("prefix+["),
             focus_pane_left: BindingConfig::one("prefix+h"),
             focus_pane_down: BindingConfig::one("prefix+j"),
