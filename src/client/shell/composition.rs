@@ -37,7 +37,7 @@ impl ClientShellState {
         };
         // A resize invalidates pane geometry, not the healthy Local workspace chrome.
         let local_sidebar = self.snapshot.is_some()
-            && self.endpoints.len() == 1
+            && self.presented_endpoints().len() == 1
             && !self.sidebar_collapsed
             && layout.sidebar.width > 0
             && self.endpoint_status(&self.active_endpoint_id) == Some(ClientEndpointStatus::Online);
@@ -55,9 +55,11 @@ impl ClientShellState {
             });
         let local_snapshot = self.snapshot.as_deref().filter(|_| local_sidebar);
         let search_visible = self.space_search_visible();
+        let presented_endpoints = self.presented_endpoints().len();
+        let session_menu_open = matches!(self.overlay, Some(ClientShellOverlay::SessionMenu(_)));
         let mut render_state = render::ShellRenderState {
             machine_diagnostics: &self.machine_diagnostics,
-            endpoints: &self.endpoints,
+            endpoints: &self.endpoints[..presented_endpoints],
             active_endpoint_id: &self.active_endpoint_id,
             collapsed_endpoints: &self.collapsed_endpoints,
             collapsed_groups: &self.collapsed_groups,
@@ -71,6 +73,8 @@ impl ClientShellState {
             sidebar_section_split: self.sidebar_section_split,
             space_list_mode: self.space_list_mode,
             space_search: self.space_search.as_ref().filter(|_| search_visible),
+            session_label: &self.sessions.current,
+            session_menu_open,
             space_layout: &self.space_layout,
             snapshot_epoch: self.snapshot_epoch,
             active_snapshot_generation: self.active_snapshot_generation,
@@ -220,6 +224,8 @@ impl ClientShellState {
             _ => (None, None),
         };
         let mut buffer = Buffer::empty(Rect::new(0, 0, cols, rows));
+        let presented_endpoints = self.presented_endpoints().len();
+        let session_menu_open = matches!(self.overlay, Some(ClientShellOverlay::SessionMenu(_)));
         self.hits = render::render_shell(
             &mut buffer,
             layout,
@@ -227,7 +233,7 @@ impl ClientShellState {
             &self.config,
             render::ShellRenderState {
                 machine_diagnostics: &self.machine_diagnostics,
-                endpoints: &self.endpoints,
+                endpoints: &self.endpoints[..presented_endpoints],
                 active_endpoint_id: &self.active_endpoint_id,
                 collapsed_endpoints: &self.collapsed_endpoints,
                 collapsed_groups: &self.collapsed_groups,
@@ -241,6 +247,8 @@ impl ClientShellState {
                 sidebar_section_split: self.sidebar_section_split,
                 space_list_mode: self.space_list_mode,
                 space_search: self.space_search.as_ref().filter(|_| search_visible),
+                session_label: &self.sessions.current,
+                session_menu_open,
                 space_layout: &self.space_layout,
                 snapshot_epoch: self.snapshot_epoch,
                 active_snapshot_generation: self.active_snapshot_generation,
@@ -624,7 +632,7 @@ impl ClientShellState {
                 &mut composed,
                 Rect::new(0, 0, cols, rows),
                 snapshot,
-                &self.endpoints,
+                &self.endpoints[..self.presented_endpoints().len()],
                 &self.active_endpoint_id,
                 &self.config,
                 super::mobile::MobileSpaces {
@@ -675,6 +683,15 @@ impl ClientShellState {
                 occlusion.cover(rendered.area);
                 self.hits.context_menu_rows = rendered.menu_rows;
                 None
+            } else if let ClientShellOverlay::SessionMenu(menu) = overlay {
+                let rendered = super::session_switcher::render_session_menu(
+                    &mut composed,
+                    menu,
+                    &self.config.palette,
+                )?;
+                occlusion.cover(rendered.area);
+                self.hits.session_menu_rows = rendered.menu_rows;
+                None
             } else if let ClientShellOverlay::GlobalMenu(menu) = overlay {
                 let rendered = render::render_global_menu(
                     &mut composed,
@@ -691,7 +708,7 @@ impl ClientShellState {
                     &mut composed,
                     overlay,
                     snapshot,
-                    &self.endpoints,
+                    &self.endpoints[..self.presented_endpoints().len()],
                     &self.active_endpoint_id,
                     &self.config.keybinds,
                     &self.config.palette,
