@@ -1242,6 +1242,29 @@ fn header_slash_click_opens_search() {
 }
 
 #[test]
+fn search_field_is_visible_and_clickable_while_closed() {
+    let mut state = search_state(super::space_list::SpaceListMode::List);
+    assert_eq!(state.mode, ClientShellMode::Terminal);
+    let frame = state.compose(100, 28).unwrap();
+    let text: String = frame
+        .cells
+        .iter()
+        .map(|cell| cell.symbol.as_str())
+        .collect();
+    assert!(text.contains("search spaces"));
+    let hit = state.hits.space_search;
+    assert!(hit.width > 1);
+    state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: hit.x + hit.width - 1,
+        row: hit.y,
+        modifiers: KeyModifiers::empty(),
+    })]);
+    assert_eq!(state.mode, ClientShellMode::Navigate);
+    assert!(state.space_search.is_some());
+}
+
+#[test]
 fn dimmed_ancestor_rows_render_dim() {
     let mut state = search_state(super::space_list::SpaceListMode::Tree);
     enter_navigation(&mut state);
@@ -1275,7 +1298,6 @@ fn header_pieces_never_overlap_at_narrow_widths() {
             Rect::new(0, 0, width, 3),
             " spaces",
             super::space_list::SpaceListMode::List,
-            false,
             &palette_config,
             &mut hits,
         );
@@ -1308,12 +1330,12 @@ fn header_pieces_never_overlap_at_narrow_widths() {
         Rect::new(0, 0, 14, 1),
         " spaces",
         super::space_list::SpaceListMode::List,
-        false,
         &palette_config,
         &mut hits,
     );
     assert_eq!(hits.space_mode_toggle, Rect::default());
-    assert_ne!(hits.space_search, Rect::default());
+    // The search field moved to its own row; the header no longer hosts it.
+    assert_eq!(hits.space_search, Rect::default());
 }
 
 #[test]

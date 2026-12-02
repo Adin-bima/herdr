@@ -202,13 +202,12 @@ pub(crate) fn render_collapsed_sidebar(
 
 /// Header row of the space list: `title` on the left, then (when they fit
 /// without touching the title or each other) the `▾ list` / `▾ tree` toggle
-/// at the right edge and the `/` search affordance just left of it.
+/// at the right edge. The search field lives on the row below.
 pub(in crate::client::shell) fn render_space_header(
     buffer: &mut Buffer,
     workspace_area: Rect,
     title: &str,
     mode: super::space_list::SpaceListMode,
-    search_open: bool,
     config: &ClientShellConfig,
     hits: &mut ShellHitMap,
 ) {
@@ -230,7 +229,7 @@ pub(in crate::client::shell) fn render_space_header(
         .x
         .saturating_add(display_width(title))
         .saturating_add(1);
-    let mut free_to = workspace_area.right().saturating_sub(1);
+    let free_to = workspace_area.right().saturating_sub(1);
 
     let label = mode.label();
     let toggle_width = 2 + display_width(label);
@@ -255,25 +254,6 @@ pub(in crate::client::shell) fn render_space_header(
         if config.mouse_capture {
             hits.space_mode_toggle = rect;
         }
-        free_to = rect.x.saturating_sub(1);
-    }
-    if free_to.saturating_sub(free_from) >= 1 {
-        let rect = Rect::new(free_to - 1, workspace_area.y, 1, 1);
-        put_text(
-            buffer,
-            rect.x,
-            rect.y,
-            1,
-            "/",
-            Style::default().fg(if search_open {
-                palette.accent
-            } else {
-                palette.overlay0
-            }),
-        );
-        if config.mouse_capture {
-            hits.space_search = rect;
-        }
     }
 }
 
@@ -282,20 +262,30 @@ pub(in crate::client::shell) fn render_space_header(
 pub(in crate::client::shell) fn render_space_search_row(
     buffer: &mut Buffer,
     workspace_area: Rect,
-    search: &super::space_search::SpaceSearch,
-    palette: &Palette,
+    search: Option<&super::space_search::SpaceSearch>,
+    config: &ClientShellConfig,
+    hits: &mut ShellHitMap,
 ) {
+    let palette = &config.palette;
     if workspace_area.height < WORKSPACE_HEADER_ROWS || workspace_area.width < 3 {
         return;
     }
     let y = workspace_area.y + 1;
+    // The field is always visible; clicking it opens search, even from a pane.
+    if config.mouse_capture {
+        hits.space_search = Rect::new(workspace_area.x, y, workspace_area.width, 1);
+    }
     put_text(
         buffer,
         workspace_area.x,
         y,
         2,
         " /",
-        Style::default().fg(palette.accent),
+        Style::default().fg(if search.is_some() {
+            palette.accent
+        } else {
+            palette.overlay0
+        }),
     );
     let field = Rect::new(
         workspace_area.x + 3,
@@ -303,6 +293,17 @@ pub(in crate::client::shell) fn render_space_search_row(
         workspace_area.width.saturating_sub(4),
         1,
     );
+    let Some(search) = search else {
+        put_text(
+            buffer,
+            field.x,
+            y,
+            field.width,
+            "search spaces",
+            Style::default().fg(palette.overlay0),
+        );
+        return;
+    };
     let (text, cursor) = search.query.viewport(field.width);
     put_text(
         buffer,
@@ -359,13 +360,10 @@ pub(crate) fn render_sidebar(
         workspace_area,
         " spaces",
         state.space_list_mode,
-        state.space_search.is_some(),
         config,
         hits,
     );
-    if let Some(search) = state.space_search {
-        render_space_search_row(buffer, workspace_area, search, palette);
-    }
+    render_space_search_row(buffer, workspace_area, state.space_search, config, hits);
 
     let filter = state.space_search.and_then(|search| search.filter());
     let view = SpaceListView::new(state.space_list_mode, state.collapsed_groups)

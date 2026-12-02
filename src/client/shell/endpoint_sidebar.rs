@@ -262,13 +262,16 @@ pub(super) fn render_expanded(
         workspace_area,
         " machines",
         state.space_list_mode,
-        state.space_search.is_some(),
         config,
         hits,
     );
-    if let Some(search) = state.space_search {
-        super::sidebar::render_space_search_row(buffer, workspace_area, search, palette);
-    }
+    super::sidebar::render_space_search_row(
+        buffer,
+        workspace_area,
+        state.space_search,
+        config,
+        hits,
+    );
     let filter = state.space_search.and_then(|search| search.filter());
 
     let empty_collapsed_groups = HashSet::new();
