@@ -247,6 +247,7 @@ pub(super) struct ShellRenderState<'a> {
     pub(super) space_list_mode: super::space_list::SpaceListMode,
     pub(super) space_search: Option<&'a super::space_search::SpaceSearch>,
     pub(super) space_layout: &'a super::space_layout::SpaceLayoutCache,
+    pub(super) agent_panel: super::agent_tree::AgentPanelView<'a>,
     pub(super) snapshot_epoch: u64,
     pub(super) active_snapshot_generation: Option<u64>,
     pub(super) tab_drag_insert_index: Option<usize>,
@@ -335,6 +336,9 @@ pub(super) fn render_shell(
         hits.agent_sort_toggle = Rect::default();
         hits.space_mode_toggle = Rect::default();
         hits.space_search = Rect::default();
+        hits.agent_mode_toggle = Rect::default();
+        hits.agent_search = Rect::default();
+        hits.agent_tree_toggles.clear();
         hits.new_workspace = Rect::default();
         hits.machines.clear();
         hits.workspaces.clear();

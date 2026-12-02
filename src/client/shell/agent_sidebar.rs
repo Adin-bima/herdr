@@ -54,6 +54,7 @@ pub(super) fn render_agent_panel(
     area: Rect,
     snapshot: &ClientShellSnapshot,
     config: &ClientShellConfig,
+    panel: &super::agent_tree::AgentPanelView<'_>,
     agent_scroll: &mut usize,
     hits: &mut ShellHitMap,
 ) {
@@ -66,25 +67,208 @@ pub(super) fn render_agent_panel(
     ) {
         return;
     }
+    if snapshot.agent_view_label.is_none() {
+        render_agent_mode_toggle(buffer, area, panel.mode, config, hits);
+    }
+    render_agent_search_row(buffer, area, panel.search, config, hits);
 
-    let rows = agent_rows(snapshot, config, None);
+    let tree = panel.effective_mode(snapshot) == super::agent_tree::AgentPanelMode::Tree;
+    let filtering = panel.filter().is_some();
+    let selected = panel.search.and_then(|search| search.selected.as_deref());
+    let entries = panel.entries(snapshot, config.agent_panel_sort);
+    let rows = entries
+        .iter()
+        .filter_map(|entry| {
+            let mut row = agent_row(snapshot, &entry.pane_id, config, None)?;
+            row.status = entry.status;
+            Some((entry, row))
+        })
+        .collect::<Vec<_>>();
+    let empty_message = if filtering {
+        Some(" no match")
+    } else {
+        snapshot
+            .agent_view_label
+            .as_ref()
+            .map(|_| " no matching agents")
+    };
     render_agent_list(
         buffer,
         area,
         &rows,
-        snapshot
-            .agent_view_label
-            .as_ref()
-            .map(|_| " no matching agents"),
+        empty_message,
         config,
         agent_scroll,
         hits,
-        |row| row.rows.len(),
-        |buffer, rect, row, hits| {
+        |(_, row)| row.rows.len(),
+        |buffer, rect, (entry, row), hits| {
             hits.agents.push((rect, row.pane_id.clone()));
-            render_agent_row(buffer, rect, row, config);
+            if tree {
+                render_agent_tree_row(buffer, rect, entry, row, config, hits);
+            } else {
+                render_agent_row(buffer, rect, row, config);
+            }
+            if selected == Some(row.pane_id.as_str()) {
+                buffer.set_style(rect, Style::default().bg(config.palette.selection_bg));
+            }
+            if entry.shape.dimmed {
+                buffer.set_style(
+                    rect,
+                    Style::default()
+                        .fg(config.palette.overlay0)
+                        .add_modifier(Modifier::DIM),
+                );
+            }
         },
     );
+}
+
+/// `▾ list` / `▾ tree` toggle in the agents header, left of the sort label,
+/// drawn only when it fits without touching the title or the sort label.
+fn render_agent_mode_toggle(
+    buffer: &mut Buffer,
+    area: Rect,
+    mode: super::agent_tree::AgentPanelMode,
+    config: &ClientShellConfig,
+    hits: &mut ShellHitMap,
+) {
+    hits.agent_mode_toggle = Rect::default();
+    let y = area.y + 1;
+    let free_from = area.x.saturating_add(display_width(" agents") as u16 + 1);
+    let free_to = if hits.agent_sort_toggle.width > 0 {
+        hits.agent_sort_toggle.x.saturating_sub(1)
+    } else {
+        let sort_label = match config.agent_panel_sort {
+            crate::config::AgentPanelSortConfig::Spaces => "grouped",
+            crate::config::AgentPanelSortConfig::Priority => "priority",
+        };
+        area.right()
+            .saturating_sub(display_width(sort_label) as u16)
+            .saturating_sub(1)
+    };
+    let label = mode.label();
+    let width = 2 + display_width(label) as u16;
+    if free_to.saturating_sub(free_from) < width {
+        return;
+    }
+    let rect = Rect::new(free_to - width, y, width, 1);
+    put_text(
+        buffer,
+        rect.x,
+        y,
+        2,
+        "▾ ",
+        Style::default().fg(config.palette.accent),
+    );
+    put_text(
+        buffer,
+        rect.x + 2,
+        y,
+        rect.width - 2,
+        label,
+        Style::default().fg(config.palette.overlay0),
+    );
+    if config.mouse_capture {
+        hits.agent_mode_toggle = rect;
+    }
+}
+
+/// Always-visible search field on the row under the agents header; clicking
+/// it opens agent search, even from a pane.
+fn render_agent_search_row(
+    buffer: &mut Buffer,
+    area: Rect,
+    search: Option<&super::agent_tree::AgentSearch>,
+    config: &ClientShellConfig,
+    hits: &mut ShellHitMap,
+) {
+    hits.agent_search = Rect::default();
+    if area.height < 3 || area.width < 3 {
+        return;
+    }
+    let palette = &config.palette;
+    let y = area.y + 2;
+    if config.mouse_capture {
+        hits.agent_search = Rect::new(area.x, y, area.width, 1);
+    }
+    put_text(
+        buffer,
+        area.x,
+        y,
+        2,
+        " /",
+        Style::default().fg(if search.is_some() {
+            palette.accent
+        } else {
+            palette.overlay0
+        }),
+    );
+    let field = Rect::new(area.x + 3, y, area.width.saturating_sub(4), 1);
+    let Some(search) = search else {
+        put_text(
+            buffer,
+            field.x,
+            y,
+            field.width,
+            "search agents",
+            Style::default().fg(palette.overlay0),
+        );
+        return;
+    };
+    let (text, cursor) = search.query.viewport(field.width);
+    put_text(
+        buffer,
+        field.x,
+        y,
+        field.width,
+        text,
+        Style::default().fg(palette.text),
+    );
+    if cursor < field.width {
+        if let Some(cell) = buffer.cell_mut((field.x + cursor, y)) {
+            cell.set_style(Style::default().add_modifier(Modifier::REVERSED));
+        }
+    }
+}
+
+/// Tree mode row: guides before the tokens and, on a parent row, a
+/// collapse toggle at the right edge.
+fn render_agent_tree_row(
+    buffer: &mut Buffer,
+    rect: Rect,
+    entry: &super::agent_tree::AgentPanelEntry,
+    row: &AgentRow,
+    config: &ClientShellConfig,
+    hits: &mut ShellHitMap,
+) {
+    let max_depth = super::space_layout::max_drawn_depth(rect.width as usize, 2);
+    let shape = super::space_list::with_drawn_depth(&entry.shape, max_depth);
+    let prefix = |row_index: usize| {
+        if shape.indented {
+            super::space_list::tree_prefix(&shape, row_index)
+        } else if row_index == 0 {
+            " ".to_owned()
+        } else {
+            "   ".to_owned()
+        }
+    };
+    let right_margin = if shape.tree_toggle.is_some() { 2 } else { 0 };
+    render_agent_row_lines(buffer, rect, row, config, &prefix, right_margin);
+    if let Some(collapsed) = shape.tree_toggle {
+        let toggle = Rect::new(rect.right().saturating_sub(1), rect.y, 1, 1);
+        put_text(
+            buffer,
+            toggle.x,
+            toggle.y,
+            toggle.width,
+            if collapsed { "▸" } else { "▾" },
+            Style::default().fg(config.palette.accent),
+        );
+        if config.mouse_capture {
+            hits.agent_tree_toggles
+                .push((toggle, entry.pane_id.clone()));
+        }
+    }
 }
 
 pub(super) fn render_agent_panel_header(
@@ -234,17 +418,6 @@ pub(super) fn render_agent_list<T>(
     }
 }
 
-pub(super) fn agent_rows(
-    snapshot: &ClientShellSnapshot,
-    config: &ClientShellConfig,
-    machine: Option<&str>,
-) -> Vec<AgentRow> {
-    ordered_agent_pane_ids(snapshot, config.agent_panel_sort)
-        .into_iter()
-        .filter_map(|pane_id| agent_row(snapshot, &pane_id, config, machine))
-        .collect()
-}
-
 pub(super) fn agent_row(
     snapshot: &ClientShellSnapshot,
     pane_id: &str,
@@ -324,6 +497,20 @@ pub(super) fn render_agent_row(
     row: &AgentRow,
     config: &ClientShellConfig,
 ) {
+    let prefix = |row_index: usize| " ".repeat(if row_index == 0 { 1 } else { 3 });
+    render_agent_row_lines(buffer, rect, row, config, &prefix, 0);
+}
+
+/// Draws an agent's token rows, each after `prefix(row_index)` drawn in the
+/// guide color, keeping `right_margin` columns free at the right edge.
+fn render_agent_row_lines(
+    buffer: &mut Buffer,
+    rect: Rect,
+    row: &AgentRow,
+    config: &ClientShellConfig,
+    prefix: &dyn Fn(usize) -> String,
+    right_margin: u16,
+) {
     let palette = &config.palette;
     let row_style = if row.focused {
         Style::default().bg(palette.active_row_bg)
@@ -354,8 +541,13 @@ pub(super) fn render_agent_row(
         row.rows.clone()
     };
     for (index, tokens) in rows.iter().take(rect.height as usize).enumerate() {
-        let indent = if index == 0 { 1 } else { 3 };
-        let mut spans = vec![ratatui::text::Span::raw(" ".repeat(indent))];
+        let prefix = prefix(index);
+        let indent = display_width(&prefix);
+        let mut spans = vec![if prefix.trim().is_empty() {
+            ratatui::text::Span::raw(prefix)
+        } else {
+            ratatui::text::Span::styled(prefix, secondary)
+        }];
         spans.extend(crate::ui::resolved_token_spans(
             tokens,
             icon,
@@ -364,7 +556,9 @@ pub(super) fn render_agent_row(
             secondary,
             secondary,
             palette,
-            rect.width.saturating_sub(indent as u16) as usize,
+            (rect.width as usize)
+                .saturating_sub(indent)
+                .saturating_sub(right_margin as usize),
         ));
         Paragraph::new(Line::from(spans)).style(row_style).render(
             Rect::new(rect.x, rect.y + index as u16, rect.width, 1),
