@@ -250,6 +250,41 @@ fn build_server_daemon_command(exe: PathBuf) -> Command {
     command
 }
 
+/// Starts local session `name` (`None` for the unnamed default session) the way
+/// `herdr session attach <name>` does, from a client attached to another session,
+/// and waits until its client socket accepts connections. A running session is
+/// left as is.
+pub fn start_session_server(name: Option<&str>) -> io::Result<()> {
+    let socket_path = crate::session::client_socket_path_for(name);
+    if is_server_listening_at(&socket_path)? {
+        return Ok(());
+    }
+    let exe = std::env::current_exe().map_err(|err| {
+        io::Error::new(
+            err.kind(),
+            format!("failed to determine herdr executable path: {err}"),
+        )
+    })?;
+    let mut command = build_session_server_command(exe, name);
+    crate::platform::launch_server_daemon_command(&mut command).map_err(|err: io::Error| {
+        io::Error::new(err.kind(), format!("failed to spawn herdr server: {err}"))
+    })?;
+    wait_for_server_socket(&socket_path, SERVER_READY_TIMEOUT)
+}
+
+fn build_session_server_command(exe: PathBuf, name: Option<&str>) -> Command {
+    let mut command = build_server_daemon_command(exe);
+    // The session, not this client's inherited overrides, decides the sockets.
+    command
+        .env_remove(crate::api::SOCKET_PATH_ENV_VAR)
+        .env_remove("HERDR_CLIENT_SOCKET_PATH");
+    match name {
+        Some(name) => command.env(crate::session::SESSION_ENV_VAR, name),
+        None => command.env_remove(crate::session::SESSION_ENV_VAR),
+    };
+    command
+}
+
 // ---------------------------------------------------------------------------
 // Socket readiness
 // ---------------------------------------------------------------------------
@@ -463,6 +498,30 @@ mod tests {
         std::env::remove_var("HERDR_CLIENT_SOCKET_PATH");
         std::env::remove_var(crate::session::SESSION_ENV_VAR);
         crate::session::clear_explicit_session_for_test();
+    }
+
+    #[test]
+    fn session_server_command_targets_the_named_session_only() {
+        let command = build_session_server_command(PathBuf::from("/tmp/herdr-test"), Some("work"));
+        let envs: Vec<_> = command.get_envs().collect();
+        assert!(envs.iter().any(|(key, value)| {
+            *key == OsStr::new(crate::session::SESSION_ENV_VAR)
+                && value == &Some(OsStr::new("work"))
+        }));
+        for cleared in [crate::api::SOCKET_PATH_ENV_VAR, "HERDR_CLIENT_SOCKET_PATH"] {
+            assert!(envs
+                .iter()
+                .any(|(key, value)| *key == OsStr::new(cleared) && value.is_none()));
+        }
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            vec![OsStr::new("server")]
+        );
+
+        let command = build_session_server_command(PathBuf::from("/tmp/herdr-test"), None);
+        assert!(command.get_envs().any(|(key, value)| {
+            key == OsStr::new(crate::session::SESSION_ENV_VAR) && value.is_none()
+        }));
     }
 
     #[test]
