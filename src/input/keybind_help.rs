@@ -211,6 +211,14 @@ pub(crate) fn keybind_help_groups(
                 entry(binding_label(&keybinds.last_pane), "last pane"),
             ],
         ),
+        (
+            "files panel",
+            vec![
+                entry("< / >", "narrow / widen files panel"),
+                entry("shift+left / shift+right", "move files panel edge"),
+                entry("resize mode h / l", "move files panel edge"),
+            ],
+        ),
     ];
 
     if !keybinds.custom_commands.is_empty() {
@@ -320,5 +328,18 @@ mod tests {
         let global = &groups[0].1;
         assert_eq!(global[0].0, "ctrl+space / ctrl+s");
         assert_eq!(global[0].1, "prefix mode");
+    }
+
+    #[test]
+    fn help_lists_the_files_panel_resize_keys() {
+        let groups = keybind_help_groups(&Keybinds::default(), &[]);
+        let files = groups
+            .iter()
+            .find(|(group, _)| *group == "files panel")
+            .expect("files panel group");
+        assert!(files
+            .1
+            .iter()
+            .any(|(key, label)| key == "< / >" && label == "narrow / widen files panel"));
     }
 }

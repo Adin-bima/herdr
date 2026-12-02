@@ -12,6 +12,8 @@ use super::files_panel::{
 use super::*;
 
 const VIEWER_WHEEL_LINES: isize = 3;
+/// Columns one resize key moves the panel edge.
+const FILES_KEY_RESIZE_STEP: i16 = 2;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct FileMenuTarget {
@@ -200,6 +202,12 @@ impl ClientShellState {
     ) {
         let (code, modifiers) = crate::config::normalize_key_combo((key.code, key.modifiers));
         outcome.repaint = true;
+        if self.files.focus != Some(FilesFocus::Search) {
+            if let Some(delta) = files_resize_key_delta(key, code, modifiers) {
+                self.resize_files_panel_by(delta, outcome);
+                return;
+            }
+        }
         match self.files.focus {
             Some(FilesFocus::Search) => self.route_files_search_key(key, code, modifiers, outcome),
             Some(FilesFocus::Viewer) => self.route_files_viewer_key(code, modifiers, outcome),
@@ -536,6 +544,45 @@ impl ClientShellState {
         outcome.repaint = true;
     }
 
+    /// Resize mode while the files panel has focus: h/l and the arrows move
+    /// the panel's left edge; up/down do nothing. Returns true when consumed.
+    pub(super) fn route_files_resize_mode_key(
+        &mut self,
+        key: &crate::input::TerminalKey,
+        outcome: &mut ClientShellInput,
+    ) -> bool {
+        if !self.files_input_active() {
+            return false;
+        }
+        match key.code {
+            KeyCode::Char('h') | KeyCode::Left => {
+                self.resize_files_panel_by(FILES_KEY_RESIZE_STEP, outcome)
+            }
+            KeyCode::Char('l') | KeyCode::Right => {
+                self.resize_files_panel_by(-FILES_KEY_RESIZE_STEP, outcome)
+            }
+            _ => {}
+        }
+        true
+    }
+
+    /// Grows (positive) or shrinks the panel within the drag limits and
+    /// saves the width like a finished drag.
+    fn resize_files_panel_by(&mut self, delta: i16, outcome: &mut ClientShellInput) {
+        let width = self
+            .files
+            .width
+            .saturating_add_signed(delta)
+            .clamp(FILES_MIN_WIDTH, FILES_MAX_WIDTH);
+        outcome.repaint = true;
+        if width != self.files.width {
+            self.files.width = width;
+            self.files.width_manual = true;
+            self.files_layout_changed(outcome);
+            self.persist_chrome_preferences(outcome);
+        }
+    }
+
     fn set_files_width_from_column(&mut self, column: u16, outcome: &mut ClientShellInput) {
         let right = self.files.hits.panel.right();
         if right == 0 {
@@ -757,4 +804,25 @@ impl ClientShellState {
 
 fn clamp_into(selected: usize, scroll: usize, rows: usize) -> usize {
     selected.clamp(scroll, scroll + rows.saturating_sub(1))
+}
+
+/// `<` / `>` shrink and grow the panel; shift+left / shift+right move its
+/// left edge (left grows, right shrinks).
+fn files_resize_key_delta(
+    key: &crate::input::TerminalKey,
+    code: KeyCode,
+    modifiers: KeyModifiers,
+) -> Option<i16> {
+    if modifiers == KeyModifiers::SHIFT {
+        match code {
+            KeyCode::Left => return Some(FILES_KEY_RESIZE_STEP),
+            KeyCode::Right => return Some(-FILES_KEY_RESIZE_STEP),
+            _ => {}
+        }
+    }
+    match crate::input::keybind_help_text_char(key)? {
+        '<' => Some(-FILES_KEY_RESIZE_STEP),
+        '>' => Some(FILES_KEY_RESIZE_STEP),
+        _ => None,
+    }
 }
