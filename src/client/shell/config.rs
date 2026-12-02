@@ -96,6 +96,8 @@ impl ClientShellState {
                 .agent_panel_sort_manual
                 .then_some(self.config.agent_panel_sort),
             space_list_mode: self.space_list_mode_manual.then_some(self.space_list_mode),
+            files_open: self.files.open_manual.then_some(self.files.open),
+            files_width: self.files.width_manual.then_some(self.files.width),
             collapsed_groups,
             remote_collapsed_groups,
         };
@@ -433,6 +435,9 @@ impl ClientShellConfig {
                 tab_bar: Rect::default(),
                 mobile_header: Rect::new(0, 0, cols, header_height),
                 pane_surface: Rect::new(0, header_height, cols, rows.saturating_sub(header_height)),
+                files_panel: Rect::default(),
+                file_viewer: Rect::default(),
+                files_toggle: Rect::default(),
             };
         }
 
@@ -479,6 +484,9 @@ impl ClientShellConfig {
             tab_bar,
             mobile_header: Rect::default(),
             pane_surface,
+            files_panel: Rect::default(),
+            file_viewer: Rect::default(),
+            files_toggle: Rect::default(),
         }
     }
 
@@ -495,9 +503,17 @@ impl ClientShellConfig {
             .sidebar_width
             .unwrap_or(self.sidebar_width)
             .clamp(min_width, max_width);
-        let surface = self
-            .layout(cols, rows, sidebar_collapsed, 0, sidebar_width, 1)
-            .pane_surface;
+        let files_width = self.preferences.files_open.unwrap_or(false).then(|| {
+            self.preferences
+                .files_width
+                .unwrap_or(super::files_panel::FILES_DEFAULT_WIDTH)
+        });
+        let surface = super::files_panel::carve_files_columns(
+            self.layout(cols, rows, sidebar_collapsed, 0, sidebar_width, 1),
+            files_width,
+            false,
+        )
+        .pane_surface;
         ClientSurfaceSize {
             cols: surface.width.max(1),
             rows: surface.height.max(1),

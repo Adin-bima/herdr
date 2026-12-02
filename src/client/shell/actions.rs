@@ -25,6 +25,9 @@ impl ClientShellState {
             crate::input::KeybindMatch::Action(crate::input::KeybindAction::SearchSpaces) => {
                 self.open_space_search(outcome);
             }
+            crate::input::KeybindMatch::Action(crate::input::KeybindAction::ToggleFiles) => {
+                self.toggle_files_panel(outcome);
+            }
             crate::input::KeybindMatch::Action(action) => {
                 if self.workspace_preview_action_blocked()
                     && matches!(

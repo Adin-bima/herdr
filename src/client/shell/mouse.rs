@@ -1738,6 +1738,9 @@ impl ClientShellState {
             }
             return;
         }
+        if self.handle_files_mouse(mouse, outcome) {
+            return;
+        }
 
         if mouse.kind == MouseEventKind::Drag(MouseButton::Left) {
             let selection_hit = self.active_selection_pane();

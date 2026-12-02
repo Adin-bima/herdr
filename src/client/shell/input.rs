@@ -120,6 +120,7 @@ impl ClientShellState {
             || key.kind != KeyEventKind::Press
             || self.mode != ClientShellMode::Terminal
             || self.overlay.is_some()
+            || self.files_input_active()
         {
             return None;
         }
@@ -272,7 +273,10 @@ impl ClientShellState {
                     } else if !self.popup_pending {
                         if self.insert_overlay_text(&text) {
                             outcome.repaint = true;
-                        } else if self.overlay.is_none() && self.mode == ClientShellMode::Terminal {
+                        } else if !self.insert_files_text(&text, &mut outcome)
+                            && self.overlay.is_none()
+                            && self.mode == ClientShellMode::Terminal
+                        {
                             self.push_focused_pane_event(
                                 ClientPaneInputEvent::TextCommit(text),
                                 &mut outcome,
@@ -305,7 +309,10 @@ impl ClientShellState {
                     } else if !self.popup_pending {
                         if self.insert_overlay_text(&text) {
                             outcome.repaint = true;
-                        } else if self.overlay.is_none() && self.mode == ClientShellMode::Terminal {
+                        } else if !self.insert_files_text(&text, &mut outcome)
+                            && self.overlay.is_none()
+                            && self.mode == ClientShellMode::Terminal
+                        {
                             self.push_focused_pane_event(
                                 ClientPaneInputEvent::Paste(text),
                                 &mut outcome,
@@ -674,6 +681,10 @@ impl ClientShellState {
                 if self.config.keybinds.matches_prefix(key) {
                     self.mode = ClientShellMode::Prefix;
                     outcome.repaint = true;
+                    return None;
+                }
+                if self.files_input_active() {
+                    self.route_files_key(key, outcome);
                     return None;
                 }
                 self.focused_pane_id().map(ClientInputTarget::Pane)
