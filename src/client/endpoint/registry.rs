@@ -129,9 +129,13 @@ impl EndpointRegistry {
                 .is_some_and(|connection| connection.surface_active)
     }
 
-    pub(crate) fn select_unavailable_local(&mut self) {
-        self.active = ClientEndpointId::Local;
+    pub(crate) fn select_unavailable(&mut self, endpoint_id: ClientEndpointId) {
+        self.active = endpoint_id;
         self.freeze_input();
+    }
+
+    pub(crate) fn connected_ids(&self) -> impl Iterator<Item = &ClientEndpointId> {
+        self.connections.keys()
     }
 
     pub(crate) fn freeze_input(&mut self) {
@@ -312,6 +316,18 @@ impl EndpointRegistry {
         }
     }
 
+    /// Leaves an endpoint deliberately: the server sees a detach, not a lost client.
+    pub(crate) fn detach(&mut self, endpoint_id: &ClientEndpointId) {
+        self.failures
+            .retain(|failure| &failure.endpoint_id != endpoint_id);
+        if let Some(mut connection) = self.connections.remove(endpoint_id) {
+            let deadline = Instant::now() + std::time::Duration::from_millis(250);
+            let _ = connection.transport.send(&ClientMessage::Detach);
+            let _ = connection.transport.flush(deadline);
+            connection.transport.disconnect();
+        }
+    }
+
     pub(crate) fn fail(&mut self, endpoint_id: &ClientEndpointId, error: io::Error) {
         self.record_failure(endpoint_id.clone(), error);
     }
@@ -409,6 +425,44 @@ mod tests {
 
     fn profile() -> crate::client::endpoint::ProfileId {
         crate::client::endpoint::ProfileId::parse("0123456789abcdef0123456789abcdef").unwrap()
+    }
+
+    #[test]
+    fn detaching_a_local_session_sends_detach_and_keeps_other_connections() {
+        let local_sent = Arc::new(Mutex::new(Vec::new()));
+        let mut registry = EndpointRegistry::new(
+            FakeTransport {
+                sent: local_sent.clone(),
+                error: None,
+            },
+            1,
+            negotiation(),
+        );
+        let session = ClientEndpointId::LocalSession("work".into());
+        registry.insert(
+            session.clone(),
+            FakeTransport {
+                sent: Arc::new(Mutex::new(Vec::new())),
+                error: None,
+            },
+            2,
+            negotiation(),
+            true,
+        );
+        // Local sessions use the local socket and skip remote health probes.
+        assert!(registry.connection(&session).unwrap().health.is_none());
+        assert!(registry.set_active(&session));
+        registry.detach(&ClientEndpointId::Local);
+        assert!(matches!(
+            local_sent.lock().unwrap().last(),
+            Some(ClientMessage::Detach)
+        ));
+        assert!(registry.connection(&ClientEndpointId::Local).is_none());
+        assert!(registry.take_failures().is_empty());
+        assert_eq!(
+            registry.connected_ids().cloned().collect::<Vec<_>>(),
+            vec![session]
+        );
     }
 
     #[test]

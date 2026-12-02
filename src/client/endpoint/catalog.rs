@@ -79,6 +79,10 @@ pub(crate) struct EndpointCatalog {
     pub(crate) selected_profile: Option<ProfileId>,
     #[serde(default)]
     pub(crate) ssh: Vec<SavedSshEndpoint>,
+    /// The local session presented for this client, when it switched away from the one it
+    /// was launched for. Client-owned and never persisted.
+    #[serde(skip)]
+    local_session: Option<super::ClientEndpointId>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -94,6 +98,7 @@ impl Default for EndpointCatalog {
             version: CATALOG_VERSION,
             selected_profile: None,
             ssh: Vec::new(),
+            local_session: None,
         }
     }
 }
@@ -202,11 +207,33 @@ impl EndpointCatalog {
 
     pub(crate) fn select_endpoint(&mut self, endpoint_id: &super::ClientEndpointId) -> bool {
         match endpoint_id {
-            super::ClientEndpointId::Local => {
+            super::ClientEndpointId::Local | super::ClientEndpointId::LocalSession(_) => {
                 self.select_local();
                 true
             }
             super::ClientEndpointId::Ssh(profile_id) => self.select_ssh(profile_id),
+        }
+    }
+
+    /// The local endpoint this client presents: the launch session unless it switched.
+    pub(crate) fn local_endpoint_id(&self) -> super::ClientEndpointId {
+        self.local_session
+            .clone()
+            .unwrap_or(super::ClientEndpointId::Local)
+    }
+
+    pub(crate) fn set_local_endpoint(&mut self, endpoint_id: &super::ClientEndpointId) {
+        self.local_session = match endpoint_id {
+            super::ClientEndpointId::LocalSession(_) => Some(endpoint_id.clone()),
+            _ => None,
+        };
+    }
+
+    /// The endpoint the client wants on screen: the selected machine, otherwise local.
+    pub(crate) fn selected_endpoint_id(&self) -> super::ClientEndpointId {
+        match &self.selected_profile {
+            Some(profile_id) => super::ClientEndpointId::Ssh(profile_id.clone()),
+            None => self.local_endpoint_id(),
         }
     }
 
@@ -569,6 +596,24 @@ mod tests {
         assert_eq!(loaded.ssh[0].id, saved);
         assert_eq!(loaded.selected_profile, None);
         std::fs::remove_dir_all(catalog_path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn switched_local_session_is_selected_but_never_persisted() {
+        let mut catalog = EndpointCatalog::default();
+        let other = super::super::ClientEndpointId::LocalSession("work".into());
+        assert!(catalog.select_endpoint(&other));
+        assert_eq!(catalog.selected_profile, None);
+        catalog.set_local_endpoint(&other);
+        assert_eq!(catalog.local_endpoint_id(), other);
+        assert_eq!(catalog.selected_endpoint_id(), other);
+        let encoded = serde_json::to_string(&catalog).unwrap();
+        assert!(!encoded.contains("work"));
+        catalog.set_local_endpoint(&super::super::ClientEndpointId::Local);
+        assert_eq!(
+            catalog.selected_endpoint_id(),
+            super::super::ClientEndpointId::Local
+        );
     }
 
     #[test]

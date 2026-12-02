@@ -72,19 +72,33 @@ impl fmt::Display for ProfileId {
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum ClientEndpointId {
+    /// The local session this client was launched for.
     Local,
     Ssh(ProfileId),
+    /// Another local session on this machine, by its display name (`default` for the
+    /// unnamed session). It shares the local filesystem, so it is local too.
+    LocalSession(String),
 }
 
 impl ClientEndpointId {
     pub(crate) fn is_local(&self) -> bool {
-        matches!(self, Self::Local)
+        matches!(self, Self::Local | Self::LocalSession(_))
+    }
+
+    /// The endpoint that presents local session `name` for a client launched in `home`.
+    pub(crate) fn for_local_session(name: &str, home: &str) -> Self {
+        if name == home {
+            Self::Local
+        } else {
+            Self::LocalSession(name.to_owned())
+        }
     }
 
     pub(crate) fn storage_key(&self) -> String {
         match self {
             Self::Local => "local".into(),
             Self::Ssh(profile_id) => format!("ssh:{profile_id}"),
+            Self::LocalSession(name) => format!("session:{name}"),
         }
     }
 }
@@ -109,6 +123,18 @@ mod tests {
         assert_ne!(first, second);
         assert_eq!(ProfileId::parse(first.to_string()).unwrap(), first);
         assert_eq!(first.as_str().len(), 32);
+    }
+
+    #[test]
+    fn local_sessions_are_local_and_keyed_by_name() {
+        let other = ClientEndpointId::for_local_session("work", "default");
+        assert_eq!(other, ClientEndpointId::LocalSession("work".into()));
+        assert!(other.is_local());
+        assert_eq!(other.storage_key(), "session:work");
+        assert_eq!(
+            ClientEndpointId::for_local_session("default", "default"),
+            ClientEndpointId::Local
+        );
     }
 
     #[test]

@@ -197,26 +197,27 @@ fn install_pending_activation(
 fn local_activation_metadata_ready(
     state: &ClientState,
     endpoints: &endpoint::EndpointRegistry,
+    endpoint_id: &endpoint::ClientEndpointId,
 ) -> bool {
-    endpoints
-        .connection(&endpoint::ClientEndpointId::Local)
-        .is_some_and(|connection| {
-            state.shell.as_ref().is_some_and(|shell| {
-                shell
-                    .endpoint_snapshot_identity(
-                        &endpoint::ClientEndpointId::Local,
-                        connection.generation,
-                    )
-                    .is_some()
-            })
+    endpoints.connection(endpoint_id).is_some_and(|connection| {
+        state.shell.as_ref().is_some_and(|shell| {
+            shell
+                .endpoint_snapshot_identity(endpoint_id, connection.generation)
+                .is_some()
         })
+    })
 }
 
 pub(super) fn take_ready_local_activation(
     state: &mut ClientState,
     endpoints: &endpoint::EndpointRegistry,
 ) -> Option<ClientLoopEvent> {
-    if !local_activation_metadata_ready(state, endpoints) {
+    let deferred = state
+        .deferred_local_activation
+        .as_ref()?
+        .endpoint_id
+        .clone();
+    if !local_activation_metadata_ready(state, endpoints, &deferred) {
         return None;
     }
     state
@@ -251,7 +252,7 @@ pub(super) fn begin_endpoint_activation(
         return Ok(());
     }
     state.deferred_local_activation = None;
-    if endpoint_id.is_local() && !local_activation_metadata_ready(state, endpoints) {
+    if endpoint_id.is_local() && !local_activation_metadata_ready(state, endpoints, &endpoint_id) {
         state.deferred_local_activation = Some(endpoint::EndpointActivationIntent {
             endpoint_id,
             target,
