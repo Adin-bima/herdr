@@ -67,6 +67,13 @@ pub(super) fn dispatch_client_shell_actions(
                     }
                 }
             }
+            shell::ClientShellAction::OpenLocalPath(path) => {
+                match crate::platform::open_url(&path.to_string_lossy()) {
+                    Ok(Some(child)) => detached_process_children.push(child),
+                    Ok(None) => {}
+                    Err(err) => warn!(err = %err, "failed to open local path"),
+                }
+            }
             shell::ClientShellAction::ReplayMouse(events) => replay_mouse.extend(events),
             shell::ClientShellAction::Keybind(action) => {
                 debug!(

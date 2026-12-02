@@ -87,9 +87,10 @@ fn focused_last_overflow_tab_shows_its_full_label() {
         let frame = state
             .compose(133, 20)
             .expect("reporter's overflowing strip");
+        // The files toggle takes the tab bar's last columns.
         assert_eq!(
             state.hits.new_tab.right() - state.hits.tab_scroll_left.x,
-            107
+            107 - super::super::files_panel::FILES_TOGGLE_WIDTH
         );
         let rect = state
             .hits

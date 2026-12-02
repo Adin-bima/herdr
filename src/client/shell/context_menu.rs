@@ -4,7 +4,10 @@ impl ClientContextMenuOverlay {
     pub(super) fn items(&self) -> Vec<ClientContextMenuItem> {
         use ClientContextMenuAction as Action;
 
-        let item = |label, action| ClientContextMenuItem { label, action };
+        let item = |label: &'static str, action| ClientContextMenuItem {
+            label: label.into(),
+            action,
+        };
         match &self.target {
             ClientContextMenuTarget::Workspace { is_git: false, .. } => {
                 vec![
@@ -87,6 +90,31 @@ impl ClientContextMenuOverlay {
                 ]);
                 items
             }
+            ClientContextMenuTarget::File(target) => match target.agents.as_ref() {
+                Some(agents) if agents.is_empty() => {
+                    vec![item("No agents in this space", Action::NoAgents)]
+                }
+                Some(agents) => agents
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (_, label))| ClientContextMenuItem {
+                        label: label.clone().into(),
+                        action: Action::MentionAgent(index),
+                    })
+                    .collect(),
+                None => {
+                    let mut items = vec![
+                        item("Mention to agent ▸", Action::MentionToAgent),
+                        item("Copy path", Action::CopyFilePath),
+                        item("Copy relative path", Action::CopyRelativePath),
+                        item("Open in file manager", Action::OpenInFileManager),
+                    ];
+                    if target.openable && !target.is_dir {
+                        items.push(item("Open with default app", Action::OpenWithDefaultApp));
+                    }
+                    items
+                }
+            },
         }
     }
 }
@@ -199,7 +227,11 @@ impl ClientShellState {
             outcome.repaint = true;
             return;
         };
+        let position = (menu.x, menu.y);
         match menu.target {
+            ClientContextMenuTarget::File(target) => {
+                self.activate_file_context_action(*target, action, position, outcome)
+            }
             ClientContextMenuTarget::Workspace {
                 workspace_id,
                 close_group,

@@ -22,6 +22,7 @@ fn restore_mode_bar(
 impl ClientShellState {
     fn compose_unavailable(&mut self, cols: u16, rows: u16) -> FrameData {
         let layout = self.layout(cols, rows);
+        self.files.hits = Default::default();
         let mut buffer = Buffer::empty(Rect::new(0, 0, cols, rows));
         buffer.set_style(
             buffer.area,
@@ -274,6 +275,13 @@ impl ClientShellState {
                 dragged_workspace_id,
                 workspace_drop_indicator_row,
             },
+        );
+        super::files_render::render_files_columns(
+            &mut buffer,
+            &layout,
+            &mut self.files,
+            self.active_endpoint_id.is_local(),
+            &self.config.palette,
         );
         self.hits.panes = surface
             .panes

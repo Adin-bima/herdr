@@ -28,6 +28,10 @@ pub(super) struct ClientChromePreferences {
     pub(super) space_list_mode: Option<super::space_list::SpaceListMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) agent_panel_mode: Option<super::agent_tree::AgentPanelMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) files_open: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) files_width: Option<u16>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) collapsed_groups: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

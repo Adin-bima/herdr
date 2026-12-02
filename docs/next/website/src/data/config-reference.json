@@ -700,7 +700,7 @@
         {
           "key": "keys.edit_scrollback",
           "type": "keybinding",
-          "default": "\"prefix+e\"",
+          "default": "\"prefix+shift+e\"",
           "description": "Open the focused pane scrollback in $EDITOR."
         },
         {
@@ -720,6 +720,12 @@
           "type": "keybinding",
           "default": "unset",
           "description": "Search the space list. Unset by default; for example, search_spaces = \"prefix+shift+s\"."
+        },
+        {
+          "key": "keys.toggle_files",
+          "type": "keybinding",
+          "default": "\"prefix+e\"",
+          "description": "Show or hide the files panel: a read-only tree of the focused space with a file viewer and agent mentions."
         },
         {
           "key": "keys.copy_mode",

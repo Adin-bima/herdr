@@ -59,6 +59,9 @@ pub(super) struct ClientShellLayout {
     pub tab_bar: Rect,
     pub mobile_header: Rect,
     pub pane_surface: Rect,
+    pub files_panel: Rect,
+    pub file_viewer: Rect,
+    pub files_toggle: Rect,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -258,6 +261,8 @@ pub(crate) enum ClientShellAction {
         notice: String,
     },
     OpenSafeWebUrl(String),
+    /// Opens a local file or directory with the desktop's default handler.
+    OpenLocalPath(std::path::PathBuf),
     ActivateEndpoint {
         endpoint_id: ClientEndpointId,
         target: Option<ClientEndpointFocusTarget>,
@@ -538,6 +543,13 @@ pub(super) enum ClientContextMenuAction {
     CopySpaceId,
     CopyPaneId,
     ClosePane,
+    MentionToAgent,
+    MentionAgent(usize),
+    NoAgents,
+    CopyFilePath,
+    CopyRelativePath,
+    OpenInFileManager,
+    OpenWithDefaultApp,
 }
 
 #[derive(Debug)]
@@ -561,6 +573,7 @@ pub(super) enum ClientContextMenuTarget {
         has_manual_label: bool,
         right_click_passthrough: bool,
     },
+    File(Box<super::files_actions::FileMenuTarget>),
 }
 
 #[derive(Debug)]
@@ -572,7 +585,7 @@ pub(super) struct ClientContextMenuOverlay {
 }
 
 pub(super) struct ClientContextMenuItem {
-    pub(super) label: &'static str,
+    pub(super) label: std::borrow::Cow<'static, str>,
     pub(super) action: ClientContextMenuAction,
 }
 
@@ -899,6 +912,7 @@ pub(crate) struct ClientShellState {
     /// Pane ids of collapsed agent tree rows.
     pub(super) agent_tree_collapsed: HashSet<String>,
     pub(super) agent_panel_cache: super::agent_tree::AgentPanelCache,
+    pub(super) files: super::files_panel::FilesPanel,
     /// Counts snapshot replacements and in-place snapshot edits; keys the space layout cache.
     pub(super) snapshot_epoch: u64,
     pub(super) last_sidebar_divider_click: Option<std::time::Instant>,
@@ -1118,6 +1132,10 @@ impl ClientShellState {
             agent_search: None,
             agent_tree_collapsed: HashSet::new(),
             agent_panel_cache: Default::default(),
+            files: super::files_panel::FilesPanel::new(
+                preferences.files_open,
+                preferences.files_width,
+            ),
             snapshot_epoch: 0,
             last_sidebar_divider_click: None,
             chrome_drag: None,
@@ -1309,13 +1327,17 @@ impl ClientShellState {
     }
 
     pub(super) fn layout(&self, cols: u16, rows: u16) -> ClientShellLayout {
-        self.config.layout(
-            cols,
-            rows,
-            self.sidebar_collapsed,
-            self.focused_tab_count(),
-            self.sidebar_width,
-            self.mobile_label_rows(cols),
+        super::files_panel::carve_files_columns(
+            self.config.layout(
+                cols,
+                rows,
+                self.sidebar_collapsed,
+                self.focused_tab_count(),
+                self.sidebar_width,
+                self.mobile_label_rows(cols),
+            ),
+            self.files.open.then_some(self.files.width),
+            self.files.viewer.is_some(),
         )
     }
 
@@ -1690,6 +1712,7 @@ impl ClientShellState {
         self.snapshot = Some(snapshot);
         self.snapshot_epoch = self.snapshot_epoch.wrapping_add(1);
         self.reconcile_pending_workspace_highlight();
+        self.sync_files_root();
         let pending_surface = self.pending_pane_surface.take();
         if let Some(surface) = pending_surface {
             let matching = self.snapshot.as_ref().is_some_and(|snapshot| {
