@@ -564,6 +564,8 @@ pub(super) enum ClientContextMenuAction {
     CopyRelativePath,
     OpenInFileManager,
     OpenWithDefaultApp,
+    MergeIntoTab,
+    MergeTarget(usize),
 }
 
 #[derive(Debug)]
@@ -579,6 +581,9 @@ pub(super) enum ClientContextMenuTarget {
     Tab {
         tab_id: String,
         workspace_id: String,
+        /// Other tabs of the same space as (tab id, menu label).
+        merge_targets: Vec<(String, String)>,
+        picking_merge: bool,
     },
     Pane {
         pane_id: String,

@@ -2,6 +2,10 @@ use super::*;
 use crate::api::schema::{Method, PaneZoomMode, ResponseResult, SplitDirection};
 
 fn merge_state() -> ClientShellState {
+    merge_state_with(|_| {})
+}
+
+fn merge_state_with(edit: impl FnOnce(&mut ClientShellSnapshot)) -> ClientShellState {
     let mut projected = snapshot();
     let mut tab = projected.tabs[0].clone();
     tab.tab_id = "tab_2".into();
@@ -16,6 +20,7 @@ fn merge_state() -> ClientShellState {
         pane.focused = false;
         projected.panes.push(pane);
     }
+    edit(&mut projected);
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     state.set_snapshot(Box::new(projected));
     state.set_pane_surface(surface());
@@ -288,4 +293,88 @@ fn stale_boot_drops_chain() {
         state.handle_endpoint_result("boot-2", &layout_request.id, Ok(source_layout()));
     assert!(actions.is_empty());
     assert!(state.visible_endpoint_notice.is_none());
+}
+
+fn menu_labels(state: &ClientShellState) -> Vec<String> {
+    let Some(ClientShellOverlay::ContextMenu(menu)) = state.overlay.as_ref() else {
+        panic!("expected a context menu");
+    };
+    menu.items()
+        .into_iter()
+        .map(|item| item.label.into_owned())
+        .collect()
+}
+
+fn click_menu_row(state: &mut ClientShellState, row: usize) -> ClientShellInput {
+    state.compose(106, 24).unwrap();
+    let rect = state.hits.context_menu_rows[row].0;
+    state.handle_raw_events(vec![crate::raw_input::RawInputEvent::Mouse(MouseEvent {
+        kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+        column: rect.x,
+        row: rect.y,
+        modifiers: KeyModifiers::empty(),
+    })])
+}
+
+#[test]
+fn tab_menu_hides_merge_with_one_tab() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    state.open_tab_context_menu("tab_1".into(), 30, 1);
+    assert_eq!(menu_labels(&state), ["New tab", "Rename", "Close"]);
+}
+
+#[test]
+fn tab_menu_shows_merge_with_two_tabs() {
+    let mut state = merge_state();
+    state.open_tab_context_menu("tab_1".into(), 30, 1);
+    assert_eq!(
+        menu_labels(&state),
+        ["New tab", "Rename", "Close", "Merge into tab ▸"]
+    );
+}
+
+#[test]
+fn merge_submenu_lists_other_tabs_of_the_space() {
+    let mut state = merge_state_with(|projected| {
+        let mut custom = projected.tabs[1].clone();
+        custom.tab_id = "tab_3".into();
+        custom.number = 3;
+        custom.label = "build".into();
+        custom.custom_label = true;
+        projected.tabs.push(custom);
+        let mut other_space = projected.tabs[1].clone();
+        other_space.tab_id = "tab_other".into();
+        other_space.workspace_id = "ws_2".into();
+        projected.tabs.push(other_space);
+        let mut second_space = projected.workspaces[0].clone();
+        second_space.workspace_id = "ws_2".into();
+        second_space.active_tab_id = "tab_other".into();
+        second_space.number = 2;
+        second_space.focused = false;
+        projected.workspaces.push(second_space);
+    });
+
+    state.open_tab_context_menu("tab_1".into(), 30, 1);
+    let outcome = click_menu_row(&mut state, 3);
+    assert!(
+        endpoint_requests(&outcome.actions).is_empty(),
+        "opening the picker sends nothing"
+    );
+    assert_eq!(menu_labels(&state), ["Tab 2", "3: build"]);
+}
+
+#[test]
+fn picking_a_merge_target_starts_the_merge() {
+    let mut state = merge_state();
+    state.open_tab_context_menu("tab_1".into(), 30, 1);
+    click_menu_row(&mut state, 3);
+    let outcome = click_menu_row(&mut state, 0);
+    assert!(state.overlay.is_none());
+    let requests = endpoint_requests(&outcome.actions);
+    assert!(matches!(
+        requests.as_slice(),
+        [request] if matches!(&request.method, Method::PaneLayout(params)
+            if params.pane_id.as_deref() == Some("pane_1"))
+    ));
 }

@@ -129,6 +129,27 @@ pub(super) fn tab_merge_label(tab: &crate::protocol::ClientShellTab) -> String {
     }
 }
 
+/// Other tabs of `tab_id`'s space, as (tab id, menu label), in tab order.
+pub(super) fn tab_merge_targets(
+    snapshot: &crate::protocol::ClientShellSnapshot,
+    tab_id: &str,
+) -> Vec<(String, String)> {
+    let Some(workspace_id) = snapshot
+        .tabs
+        .iter()
+        .find(|tab| tab.tab_id == tab_id)
+        .map(|tab| tab.workspace_id.as_str())
+    else {
+        return Vec::new();
+    };
+    snapshot
+        .tabs
+        .iter()
+        .filter(|tab| tab.workspace_id == workspace_id && tab.tab_id != tab_id)
+        .map(|tab| (tab.tab_id.clone(), tab_merge_label(tab)))
+        .collect()
+}
+
 /// A merge in flight: the moves still to send and what already moved.
 #[derive(Debug)]
 pub(super) struct TabMerge {
