@@ -12,6 +12,7 @@ The Files panel file viewer (`src/client/shell/file_viewer.rs`) is read-only on 
 - Editor = `$VISUAL`, else `$EDITOR`, else `micro`, else `nano` (first one found on `PATH`).
 - When the editor exits, the user is back in the file viewer on the same file, reloaded from disk, scroll position kept as far as the file still allows.
 - The viewer itself stays read-only.
+- **Must keep working (user requirement):** mentioning a file and a selected code block (line range) from the viewer, exactly as today, including right after returning from the editor (selection/mention use the reloaded content and line numbers). Add a test that selects lines after a reload and checks the mention fragment.
 
 ## Non-goals
 
