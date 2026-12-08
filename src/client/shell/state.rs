@@ -21,6 +21,7 @@ pub(crate) struct ClientShellConfig {
     pub(super) sidebar_collapsed_mode: SidebarCollapsedModeConfig,
     pub(super) mobile_width_threshold: u16,
     pub(super) tab_bar_position: TabBarPositionConfig,
+    pub(super) mirrored: bool,
     pub(super) hide_tab_bar_when_single_tab: bool,
     pub(super) spaces: SpacesSidebarConfig,
     pub(super) agents: crate::config::AgentsSidebarConfig,
@@ -914,6 +915,9 @@ pub(crate) struct ClientShellState {
     pub(super) popup_terminal_id: Option<String>,
     pub(super) sidebar_collapsed: bool,
     pub(super) sidebar_collapsed_manual: bool,
+    /// Sidebar on the right, files columns on the left.
+    pub(super) mirrored: bool,
+    pub(super) mirrored_manual: bool,
     pub(super) sidebar_width: u16,
     pub(super) sidebar_width_manual: bool,
     pub(super) sidebar_section_split: f32,
@@ -1095,6 +1099,7 @@ impl ClientShellState {
         let sidebar_collapsed = preferences
             .sidebar_collapsed
             .unwrap_or(config.sidebar_start_collapsed);
+        let mirrored = preferences.mirrored.unwrap_or(config.mirrored);
         let (min_width, max_width) = crate::config::validated_sidebar_bounds(
             config.sidebar_min_width,
             config.sidebar_max_width,
@@ -1138,6 +1143,8 @@ impl ClientShellState {
             popup_terminal_id: None,
             sidebar_collapsed,
             sidebar_collapsed_manual: preferences.sidebar_collapsed.is_some(),
+            mirrored,
+            mirrored_manual: preferences.mirrored.is_some(),
             sidebar_width,
             sidebar_width_manual: preferences.sidebar_width.is_some(),
             sidebar_section_split,
@@ -1349,7 +1356,7 @@ impl ClientShellState {
     }
 
     pub(super) fn layout(&self, cols: u16, rows: u16) -> ClientShellLayout {
-        super::files_panel::carve_files_columns(
+        let layout = super::files_panel::carve_files_columns(
             self.config.layout(
                 cols,
                 rows,
@@ -1360,7 +1367,12 @@ impl ClientShellState {
             ),
             self.files.open.then_some(self.files.width),
             self.files.viewer.is_some(),
-        )
+        );
+        if self.mirrored {
+            super::mirror::mirror_layout(layout, cols)
+        } else {
+            layout
+        }
     }
 
     /// Rows the mobile header needs for the focused space's label at `cols`.

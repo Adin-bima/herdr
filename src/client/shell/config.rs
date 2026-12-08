@@ -101,6 +101,7 @@ impl ClientShellState {
                 .then_some(self.agent_panel_mode),
             files_open: self.files.open_manual.then_some(self.files.open),
             files_width: self.files.width_manual.then_some(self.files.width),
+            mirrored: self.mirrored_manual.then_some(self.mirrored),
             collapsed_groups,
             remote_collapsed_groups,
         };
@@ -122,6 +123,10 @@ impl ClientShellState {
                 self.refresh_host_palette();
                 if !self.sidebar_width_manual {
                     self.sidebar_width = self.config.sidebar_width;
+                }
+                if !self.mirrored_manual && self.mirrored != self.config.mirrored {
+                    self.mirrored = self.config.mirrored;
+                    self.invalidate_pane_surface();
                 }
                 if self.agent_panel_sort_manual {
                     self.config.agent_panel_sort = agent_panel_sort;
@@ -157,6 +162,7 @@ impl ClientShellConfig {
             sidebar_collapsed_mode: config.ui.sidebar_collapsed_mode,
             mobile_width_threshold: config.ui.mobile_width_threshold,
             tab_bar_position: config.ui.tab_bar_position,
+            mirrored: config.ui.mirrored,
             hide_tab_bar_when_single_tab: config.ui.hide_tab_bar_when_single_tab,
             spaces: config.ui.sidebar.spaces.clone(),
             agents: config.ui.sidebar.agents.clone(),
@@ -384,6 +390,7 @@ impl ClientShellConfig {
                 self.sidebar_collapsed_mode = ui.sidebar_collapsed_mode;
                 self.mobile_width_threshold = ui.mobile_width_threshold;
                 self.tab_bar_position = ui.tab_bar_position;
+                self.mirrored = ui.mirrored;
                 self.hide_tab_bar_when_single_tab = ui.hide_tab_bar_when_single_tab;
                 self.spaces = ui.sidebar.spaces.clone();
                 self.agents = ui.sidebar.agents.clone();
@@ -536,6 +543,7 @@ mod tests {
         let mut next = Config::default();
         next.ui.sidebar_width = 31;
         next.ui.tab_bar_position = TabBarPositionConfig::Bottom;
+        next.ui.mirrored = true;
         next.ui.agent_panel_sort = crate::config::AgentPanelSortConfig::Priority;
         next.ui.status_indicators = crate::config::StatusIndicatorStyle::Symbols;
         next.ui.sidebar.agents = toml::from_str("rows = [[{ token = 'machine', rules = [{ equals = 'Local', bold = true }] }]]\nrow_gap = 2").unwrap();
@@ -546,6 +554,7 @@ mod tests {
         assert!(diagnostics.is_empty());
         assert_eq!(shell.sidebar_width, 31);
         assert_eq!(shell.tab_bar_position, TabBarPositionConfig::Bottom);
+        assert!(shell.mirrored);
         assert_eq!(
             shell.agent_panel_sort,
             crate::config::AgentPanelSortConfig::Priority
@@ -597,6 +606,34 @@ mod tests {
         let state = ClientShellState::new(config);
         assert_eq!(initial, state.surface_size(100, 30));
         std::fs::remove_file(path).expect("remove endpoint chrome");
+    }
+
+    #[test]
+    fn mirrored_preference_overrides_config() {
+        let path = std::env::temp_dir().join(format!(
+            "herdr-mirrored-shell-preferences-{}.json",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let fresh = ClientShellState::new(
+            ClientShellConfig::from_config(&Config::default()).with_preferences_path(path.clone()),
+        );
+        assert!(!fresh.mirrored);
+        assert!(!fresh.mirrored_manual);
+        preferences::store(
+            &path,
+            preferences::ClientChromePreferences {
+                mirrored: Some(true),
+                ..preferences::ClientChromePreferences::default()
+            },
+        )
+        .expect("persist mirrored");
+        let state = ClientShellState::new(
+            ClientShellConfig::from_config(&Config::default()).with_preferences_path(path.clone()),
+        );
+        assert!(state.mirrored);
+        assert!(state.mirrored_manual);
+        std::fs::remove_file(path).expect("remove preferences");
     }
 
     #[test]

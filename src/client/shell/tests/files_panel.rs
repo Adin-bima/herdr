@@ -634,6 +634,7 @@ fn remote_endpoints_show_a_local_only_notice() {
         &layout,
         &mut state.files,
         false,
+        false,
         &state.config.palette,
     );
     let text = (0..30)

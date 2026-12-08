@@ -716,6 +716,12 @@
           "description": "Switch the space list between a flat list and an orchestrator tree. Unset by default; for example, toggle_space_tree = \"prefix+shift+t\"."
         },
         {
+          "key": "keys.toggle_mirror",
+          "type": "keybinding",
+          "default": "unset",
+          "description": "Mirror the layout at runtime: swap the space sidebar and the files panel sides. The choice is remembered per machine and overrides ui.mirrored. Unset by default; for example, toggle_mirror = \"prefix+m\"."
+        },
+        {
           "key": "keys.search_spaces",
           "type": "keybinding",
           "default": "unset",
@@ -1032,6 +1038,12 @@
             "top",
             "bottom"
           ]
+        },
+        {
+          "key": "ui.mirrored",
+          "type": "boolean",
+          "default": "false",
+          "description": "Mirror the layout: the space sidebar moves to the right and the files panel with its viewer to the left. toggle_mirror flips it at runtime and remembers the choice per machine."
         },
         {
           "key": "ui.tab_bar_right",

@@ -176,6 +176,7 @@ pub(crate) fn keybind_help_groups(
                     binding_label(&keybinds.toggle_space_tree),
                     "toggle space tree",
                 ),
+                entry(binding_label(&keybinds.toggle_mirror), "mirror layout"),
                 entry(binding_label(&keybinds.search_spaces), "search spaces"),
                 entry(binding_label(&keybinds.toggle_files), "toggle files panel"),
                 entry(binding_label(&keybinds.switch_session), "switch session"),

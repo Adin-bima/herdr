@@ -54,6 +54,7 @@ pub(crate) enum KeybindAction {
     EditScrollback,
     ClearPane,
     ToggleSpaceTree,
+    ToggleMirror,
     SearchSpaces,
     ToggleFiles,
     SwitchSession,
@@ -127,6 +128,7 @@ pub(crate) fn resolve_non_indexed_action(
         (&keybinds.edit_scrollback, KeybindAction::EditScrollback),
         (&keybinds.clear_pane, KeybindAction::ClearPane),
         (&keybinds.toggle_space_tree, KeybindAction::ToggleSpaceTree),
+        (&keybinds.toggle_mirror, KeybindAction::ToggleMirror),
         (&keybinds.search_spaces, KeybindAction::SearchSpaces),
         (&keybinds.toggle_files, KeybindAction::ToggleFiles),
         (&keybinds.switch_session, KeybindAction::SwitchSession),
@@ -292,6 +294,23 @@ mod tests {
                 &TerminalKey::new(KeyCode::Char('s'), KeyModifiers::SHIFT)
             ),
             Some(KeybindMatch::Action(KeybindAction::SearchSpaces))
+        ));
+    }
+
+    #[test]
+    fn toggle_mirror_is_unbound_by_default_and_configurable() {
+        let keybinds = crate::config::Config::default().keybinds();
+        assert!(keybinds.toggle_mirror.bindings.is_empty());
+        let config: crate::config::Config =
+            toml::from_str("[keys]\ntoggle_mirror = \"prefix+m\"").unwrap();
+        assert!(config.collect_diagnostics().is_empty());
+        let keybinds = config.keybinds();
+        assert!(matches!(
+            resolve_prefix_binding(
+                &keybinds,
+                &TerminalKey::new(KeyCode::Char('m'), KeyModifiers::NONE)
+            ),
+            Some(KeybindMatch::Action(KeybindAction::ToggleMirror))
         ));
     }
 
