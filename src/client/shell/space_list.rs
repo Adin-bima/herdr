@@ -203,7 +203,8 @@ pub(super) fn with_drawn_depth(entry: &WorkspaceEntry, max_depth: u8) -> Workspa
 }
 
 struct TreeLinks {
-    /// Children of each snapshot index, in creation order.
+    /// Children of each snapshot index, in snapshot order, so reordering the
+    /// snapshot reorders siblings.
     children: Vec<Vec<usize>>,
     parent: Vec<Option<usize>>,
     is_root: Vec<bool>,
@@ -233,18 +234,53 @@ impl TreeLinks {
                 is_root[index] = false;
             }
         }
-        for siblings in &mut children {
-            siblings.sort_by_key(|child| {
-                crate::workspace::public_workspace_number(&snapshot.workspaces[*child].workspace_id)
-                    .map_or((1, 0), |number| (0, number))
-            });
-        }
         Self {
             children,
             parent: parents,
             is_root,
         }
     }
+}
+
+/// Snapshot indices of the workspaces that share `workspace_id`'s tree parent
+/// (roots share none), in snapshot order, the workspace itself included.
+pub(super) fn tree_siblings(snapshot: &ClientShellSnapshot, workspace_id: &str) -> Vec<usize> {
+    let links = TreeLinks::new(snapshot);
+    let Some(source) = snapshot
+        .workspaces
+        .iter()
+        .position(|workspace| workspace.workspace_id == workspace_id)
+    else {
+        return Vec::new();
+    };
+    match links.parent[source] {
+        Some(parent) => links.children[parent].clone(),
+        None => (0..snapshot.workspaces.len())
+            .filter(|index| links.parent[*index].is_none())
+            .collect(),
+    }
+}
+
+/// Whether `index` sits in the subtree under `ancestor` (itself excluded).
+pub(super) fn tree_is_descendant(
+    snapshot: &ClientShellSnapshot,
+    index: usize,
+    ancestor: usize,
+) -> bool {
+    let links = TreeLinks::new(snapshot);
+    let mut node = links.parent.get(index).copied().flatten();
+    let mut steps = 0;
+    while let Some(current) = node {
+        if current == ancestor {
+            return true;
+        }
+        steps += 1;
+        if steps > snapshot.workspaces.len() {
+            return false;
+        }
+        node = links.parent[current];
+    }
+    false
 }
 
 fn tree_entries(
@@ -460,8 +496,8 @@ mod tests {
     }
 
     #[test]
-    fn tree_nests_children_recursively_in_creation_order() {
-        let snapshot = tree_snapshot(&[5, 1, 3, 2], &[(5, 1), (2, 1), (3, 2)]);
+    fn tree_nests_children_recursively_in_snapshot_order() {
+        let snapshot = tree_snapshot(&[1, 3, 2, 5], &[(5, 1), (2, 1), (3, 2)]);
         let entries = tree(&snapshot, &HashSet::new());
         assert_eq!(ids(&snapshot, &entries), ["w1", "w2", "w3", "w5"]);
         assert_eq!(
@@ -477,6 +513,14 @@ mod tests {
         assert!(entries[3].last_child);
         assert_eq!(entries[3].guides, 0);
         assert!(entries.iter().all(|entry| !entry.worktree_child));
+    }
+
+    #[test]
+    fn tree_orders_siblings_by_snapshot_position_not_number() {
+        // A reordered child keeps its new place: w5 was moved before w2.
+        let snapshot = tree_snapshot(&[1, 5, 2], &[(5, 1), (2, 1)]);
+        let entries = tree(&snapshot, &HashSet::new());
+        assert_eq!(ids(&snapshot, &entries), ["w1", "w5", "w2"]);
     }
 
     #[test]
