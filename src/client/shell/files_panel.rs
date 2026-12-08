@@ -541,6 +541,15 @@ pub(super) struct FilesHits {
     pub(super) viewer_body: Rect,
 }
 
+/// An editor pane opened from the viewer. The viewer is stashed while the
+/// pane is on screen and comes back, reloaded, when the pane is gone.
+#[derive(Clone, Debug, Default)]
+pub(super) struct FileEditSession {
+    /// The editor pane, once the endpoint answered.
+    pub(super) pane_id: Option<String>,
+    pub(super) stashed: Option<FileViewer>,
+}
+
 pub(super) struct FilesPanel {
     pub(super) open: bool,
     pub(super) open_manual: bool,
@@ -555,6 +564,10 @@ pub(super) struct FilesPanel {
     pub(super) scroll: usize,
     pub(super) search: FileSearch,
     pub(super) viewer: Option<FileViewer>,
+    /// The viewed file open in an external editor pane.
+    pub(super) edit: Option<FileEditSession>,
+    /// Resolves the editor command; tests replace it.
+    pub(super) editor: fn() -> Option<Vec<String>>,
     pub(super) drag: Option<FilesDrag>,
     /// Agent pane ids, most recently focused first.
     pub(super) agent_mru: VecDeque<String>,
@@ -579,6 +592,8 @@ impl FilesPanel {
             scroll: 0,
             search: FileSearch::default(),
             viewer: None,
+            edit: None,
+            editor: super::file_viewer::default_editor,
             drag: None,
             agent_mru: VecDeque::new(),
             hits: FilesHits::default(),

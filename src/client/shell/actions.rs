@@ -628,6 +628,9 @@ impl ClientShellState {
                     }
                 };
             }
+            PendingEndpointKind::FileEdit => {
+                self.complete_file_edit_request(&result);
+            }
             PendingEndpointKind::PopupCommand => {
                 return match result {
                     Ok(_) => {

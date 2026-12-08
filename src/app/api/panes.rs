@@ -1,9 +1,9 @@
 use bytes::Bytes;
 
 use crate::api::schema::{
-    EventData, EventEnvelope, EventKind, PaneClearAgentAuthorityParams, PaneCopyMotion, PaneEditFileParams,
+    EventData, EventEnvelope, EventKind, PaneClearAgentAuthorityParams, PaneCopyMotion,
     PaneCopyMotionParams, PaneCopySearchDirection, PaneCopySearchParams, PaneCurrentParams,
-    PaneDirection, PaneEdgesParams, PaneEdgesResult, PaneFocusDirectionParams,
+    PaneDirection, PaneEdgesParams, PaneEdgesResult, PaneEditFileParams, PaneFocusDirectionParams,
     PaneFocusDirectionReason, PaneFocusDirectionResult, PaneInfo, PaneInputSetParams,
     PaneLayoutPane, PaneLayoutParams, PaneLayoutRect, PaneLayoutSnapshot, PaneLayoutSplit,
     PaneListParams, PaneMoveDestination, PaneMoveParams, PaneMoveReason, PaneMoveResult,
@@ -222,7 +222,11 @@ impl App {
         }
     }
 
-    pub(super) fn handle_pane_edit_file(&mut self, id: String, params: PaneEditFileParams) -> String {
+    pub(super) fn handle_pane_edit_file(
+        &mut self,
+        id: String,
+        params: PaneEditFileParams,
+    ) -> String {
         let Some((ws_idx, pane_id)) = self.parse_pane_id(&params.pane_id) else {
             return pane_not_found(id, &params.pane_id);
         };
@@ -241,12 +245,7 @@ impl App {
         if program.is_empty() {
             return encode_error(id, "invalid_edit_file", "the editor program is empty");
         }
-        let argv = params
-            .editor
-            .iter()
-            .cloned()
-            .chain(std::iter::once(params.path.clone()))
-            .collect::<Vec<_>>();
+        let argv = editor_argv(&params.editor, &params.path);
         match self.open_file_in_editor(&argv, cwd.to_path_buf()) {
             Ok((ws_idx, new_pane)) => match self.pane_info(ws_idx, new_pane) {
                 Some(pane) => encode_success(id, ResponseResult::PaneInfo { pane }),
@@ -2357,6 +2356,15 @@ fn validate_optional_resume_argv(argv: Option<&[String]>) -> Result<(), String> 
     argv.map_or(Ok(()), crate::agent_resume::validate_resume_argv)
 }
 
+/// The editor command followed by the file as one argument; no shell runs.
+fn editor_argv(editor: &[String], path: &str) -> Vec<String> {
+    editor
+        .iter()
+        .cloned()
+        .chain(std::iter::once(path.to_owned()))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2828,6 +2836,15 @@ mod tests {
 
         assert_eq!(metadata_error_code(&response), "stale_pane_target");
         assert!(app.overlay_panes.is_empty());
+    }
+
+    #[test]
+    fn editor_argv_keeps_the_path_as_one_argument() {
+        let editor = vec!["/bin/code".to_owned(), "--wait".to_owned()];
+        assert_eq!(
+            editor_argv(&editor, "/repo/my file;rm -rf x.rs"),
+            ["/bin/code", "--wait", "/repo/my file;rm -rf x.rs"]
+        );
     }
 
     #[tokio::test]

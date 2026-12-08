@@ -189,15 +189,6 @@ pub(super) fn default_editor() -> Option<Vec<String>> {
     resolve_editor(visual.as_deref(), editor.as_deref(), find_on_path)
 }
 
-/// The editor command followed by the file as one argument.
-pub(super) fn editor_argv(editor: &[String], file: &Path) -> Vec<String> {
-    editor
-        .iter()
-        .cloned()
-        .chain(std::iter::once(file.display().to_string()))
-        .collect()
-}
-
 /// Whether the start of the file has no NUL byte.
 pub(super) fn is_text_file(path: &Path) -> std::io::Result<bool> {
     use std::io::Read;

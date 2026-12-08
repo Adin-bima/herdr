@@ -939,16 +939,6 @@ fn editor_resolution_order_and_args() {
 }
 
 #[test]
-fn editor_argv_keeps_the_path_as_one_argument() {
-    use super::super::file_viewer::editor_argv;
-    let editor = vec!["/bin/code".to_owned(), "--wait".to_owned()];
-    assert_eq!(
-        editor_argv(&editor, Path::new("/repo/my file;rm -rf x.rs")),
-        ["/bin/code", "--wait", "/repo/my file;rm -rf x.rs"]
-    );
-}
-
-#[test]
 fn is_text_file_detects_binary() {
     use super::super::file_viewer::is_text_file;
     let tree = TempTree::new();
@@ -999,4 +989,219 @@ fn reload_clamps_scroll_and_drops_selection() {
     assert_eq!(viewer.scroll, 0);
     assert_eq!(viewer.selection(), None);
     assert_eq!(viewer.status, None);
+}
+
+fn stub_editor() -> Option<Vec<String>> {
+    Some(vec!["/bin/micro".to_owned()])
+}
+
+fn no_editor() -> Option<Vec<String>> {
+    None
+}
+
+/// Presses `e` in the viewer and returns the edit request id and params.
+fn press_edit(state: &mut ClientShellState) -> (String, crate::api::schema::PaneEditFileParams) {
+    state.files.editor = stub_editor;
+    let outcome = state.handle_raw_events(vec![key(KeyCode::Char('e'), KeyModifiers::NONE)]);
+    outcome
+        .actions
+        .iter()
+        .find_map(|action| match action {
+            ClientShellAction::Endpoint { request, .. } => match &request.method {
+                crate::api::schema::Method::PaneEditFile(params) => {
+                    Some((request.id.clone(), params.clone()))
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("edit request")
+}
+
+fn editor_pane_result(pane_id: &str) -> crate::api::schema::ResponseResult {
+    let crate::api::schema::ResponseResult::PaneInfo { mut pane } = pane_scroll_result(0, 0, 0)
+    else {
+        unreachable!()
+    };
+    pane.pane_id = pane_id.into();
+    crate::api::schema::ResponseResult::PaneInfo { pane }
+}
+
+/// Publishes the next snapshot revision, with or without the editor pane.
+fn publish_editor_pane(state: &mut ClientShellState, editor_cwd: Option<&Path>) {
+    let mut next = state.snapshot.as_deref().expect("snapshot").clone();
+    next.revision += 1;
+    next.panes.retain(|pane| pane.pane_id != "pane_7");
+    if let Some(cwd) = editor_cwd {
+        let mut pane = next.panes[0].clone();
+        pane.pane_id = "pane_7".into();
+        pane.cwd = Some(cwd.display().to_string());
+        pane.foreground_cwd = Some(cwd.display().to_string());
+        next.panes.push(pane);
+        next.focused_pane_id = Some("pane_7".into());
+    } else {
+        next.focused_pane_id = Some("pane_1".into());
+    }
+    state.set_snapshot(Box::new(next));
+}
+
+/// Runs a whole editor session whose editor writes `content` before exiting.
+fn edit_cycle(state: &mut ClientShellState, tree: &TempTree, content: &str) {
+    let (request_id, _) = press_edit(state);
+    state.handle_endpoint_result("boot-1", &request_id, Ok(editor_pane_result("pane_7")));
+    publish_editor_pane(state, Some(&tree.0.join("src")));
+    std::fs::write(tree.0.join("src/main.rs"), content).expect("editor writes");
+    publish_editor_pane(state, None);
+    state.set_pane_surface(surface());
+    state.compose(160, 40).expect("frame");
+}
+
+#[test]
+fn e_opens_the_file_in_the_resolved_editor() {
+    let tree = TempTree::new();
+    let mut state = viewer_state(&tree);
+    let (_, params) = press_edit(&mut state);
+    assert_eq!(params.pane_id, "pane_1");
+    assert_eq!(params.editor, ["/bin/micro"]);
+    assert_eq!(
+        params.path,
+        tree.0.join("src/main.rs").display().to_string()
+    );
+    assert!(state.files.edit.is_some());
+    // Pressing `e` again while the request is pending sends nothing.
+    let again = state.handle_raw_events(vec![key(KeyCode::Char('e'), KeyModifiers::NONE)]);
+    assert!(again.actions.is_empty());
+    // The editor takes the viewer's place once its pane is on screen.
+    let (request_id, _) = state
+        .pending_requests
+        .iter()
+        .find(|(_, pending)| pending.method_name == "pane.edit_file")
+        .map(|(id, pending)| (id.clone(), pending.method_name.clone()))
+        .expect("pending edit");
+    state.handle_endpoint_result("boot-1", &request_id, Ok(editor_pane_result("pane_7")));
+    assert!(state.files.viewer.is_some());
+    publish_editor_pane(&mut state, Some(&tree.0.join("src")));
+    assert!(state.files.viewer.is_none());
+    assert!(state.layout(160, 40).file_viewer.is_empty());
+}
+
+#[test]
+fn e_without_an_editor_shows_a_notice() {
+    let tree = TempTree::new();
+    let mut state = viewer_state(&tree);
+    state.files.editor = no_editor;
+    let outcome = state.handle_raw_events(vec![key(KeyCode::Char('e'), KeyModifiers::NONE)]);
+    assert!(outcome.actions.is_empty());
+    let viewer = state.files.viewer.as_ref().expect("viewer stays");
+    assert_eq!(
+        viewer.status.as_deref(),
+        Some("No editor found: set $EDITOR or install micro")
+    );
+    state.handle_raw_events(vec![key(KeyCode::Down, KeyModifiers::NONE)]);
+    assert_eq!(state.files.viewer.as_ref().expect("viewer").status, None);
+}
+
+#[test]
+fn e_on_a_binary_file_shows_a_notice() {
+    let tree = TempTree::new();
+    let mut state = viewer_state(&tree);
+    std::fs::write(tree.0.join("src/main.rs"), b"ab\0cd").expect("binary");
+    state.files.editor = stub_editor;
+    let outcome = state.handle_raw_events(vec![key(KeyCode::Char('e'), KeyModifiers::NONE)]);
+    assert!(outcome.actions.is_empty());
+    assert_eq!(
+        state
+            .files
+            .viewer
+            .as_ref()
+            .expect("viewer")
+            .status
+            .as_deref(),
+        Some("Binary file: not opened in an editor")
+    );
+}
+
+#[test]
+fn editor_exit_restores_the_reloaded_viewer() {
+    let tree = TempTree::new();
+    let mut state = viewer_state(&tree);
+    tree.file("src/main.rs", &numbered(100));
+    state.files.viewer.as_mut().expect("viewer").reload();
+    state.handle_raw_events(vec![key(KeyCode::Char('G'), KeyModifiers::NONE)]);
+    let scroll = state.files.viewer.as_ref().expect("viewer").scroll;
+    assert!(scroll > 0);
+    edit_cycle(&mut state, &tree, &format!("edited\n{}", numbered(120)));
+    assert!(state.files.edit.is_none());
+    let viewer = state.files.viewer.as_ref().expect("viewer back");
+    assert_eq!(viewer.line_count(), 121);
+    assert_eq!(viewer.scroll, scroll);
+    assert_eq!(viewer.cursor, 99);
+    assert!(matches!(&viewer.content, ViewerContent::Lines(lines) if lines[0] == "edited"));
+    assert_eq!(state.files.focus, Some(FilesFocus::Viewer));
+    assert!(!state.layout(160, 40).file_viewer.is_empty());
+}
+
+#[test]
+fn selection_and_mention_after_editor_reload() {
+    let tree = TempTree::new();
+    let mut state = viewer_state(&tree);
+    edit_cycle(&mut state, &tree, &numbered(40));
+    state.handle_raw_events(vec![key(KeyCode::Char('G'), KeyModifiers::NONE)]);
+    for _ in 0..5 {
+        state.handle_raw_events(vec![key(KeyCode::Up, KeyModifiers::NONE)]);
+    }
+    state.handle_raw_events(vec![key(KeyCode::Down, KeyModifiers::SHIFT)]);
+    let viewer = state.files.viewer.as_ref().expect("viewer");
+    assert_eq!(viewer.selection(), Some((34, 35)));
+    assert_eq!(viewer.mention_fragment(), "#L35-36");
+
+    state.handle_raw_events(vec![key(KeyCode::Char('m'), KeyModifiers::NONE)]);
+    let mut outcome = ClientShellInput::default();
+    state.activate_context_menu_item(0, &mut outcome);
+    let mut outcome = ClientShellInput::default();
+    state.activate_context_menu_item(0, &mut outcome);
+    let pasted = outcome
+        .requests
+        .iter()
+        .find_map(|request| match request {
+            ClientMessage::ClientShellPaneInput { events, .. } => Some(events.clone()),
+            _ => None,
+        })
+        .expect("paste request");
+    assert_eq!(
+        pasted,
+        [ClientPaneInputEvent::Paste("@src/main.rs#L35-36".into())]
+    );
+}
+
+#[test]
+fn edit_error_response_restores_viewer() {
+    let tree = TempTree::new();
+    let mut state = viewer_state(&tree);
+    let (request_id, _) = press_edit(&mut state);
+    state.handle_endpoint_result(
+        "boot-1",
+        &request_id,
+        Err(ClientShellEndpointError {
+            code: Some("edit_file_failed".into()),
+            message: "spawn failed".into(),
+        }),
+    );
+    assert!(state.files.edit.is_none());
+    assert!(state.files.viewer.is_some());
+    assert_eq!(state.files.focus, Some(FilesFocus::Viewer));
+}
+
+#[test]
+fn root_does_not_follow_the_editor_pane() {
+    let tree = TempTree::new();
+    let elsewhere = TempTree::new();
+    let mut state = viewer_state(&tree);
+    let root = state.files.root_path().map(Path::to_path_buf);
+    let (request_id, _) = press_edit(&mut state);
+    state.handle_endpoint_result("boot-1", &request_id, Ok(editor_pane_result("pane_7")));
+    publish_editor_pane(&mut state, Some(&elsewhere.0));
+    assert_eq!(state.files.root_path().map(Path::to_path_buf), root);
+    publish_editor_pane(&mut state, None);
+    assert_eq!(state.files.root_path().map(Path::to_path_buf), root);
 }
