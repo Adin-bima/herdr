@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+## [0.9.5-fork.1] - 2026-12-09
+
+First release of the Adin-bima/herdr fork, built on herdr 0.9.5. The binary still reports `0.9.5`; self-update is disabled in fork builds.
+
+### Added
+- Files panel: press `e` in the file viewer to edit the file in a terminal editor (`$VISUAL`, then `$EDITOR`, then `micro`, then `nano`). The editor opens as a resizable split in the viewer's place (drag its border, or resize mode `h`/`l`); when it exits, the viewer returns reloaded at the same scroll. File and line-range mentions keep working after an edit.
+- Mirror layout: `[ui] mirrored = true` or the `toggle_mirror` key (unbound by default) puts the Files panel and viewer on the left and the space sidebar on the right. The runtime toggle is remembered.
+- Merge a tab into another tab as panes: tab menu `Merge into tab ▸`, or the `merge_tab` key (unbound by default). The source layout and split ratios are kept and processes keep running.
+- Tree mode: reorder spaces by drag within the same parent.
+- Earlier fork features: session picker and switcher, Files panel with keyboard resize, agent panel tree and machine search, tree indent, session row in mobile and collapsed layouts.
+
+### API
+- `pane.edit_file { pane_id, editor, path, ratio? }` opens a file in an editor pane beside the focused pane.
+
 ## [0.9.5] - 2026-10-14
 
 This is a hotfix release for v0.9.4. See the v0.9.4 notes for the full feature release: https://github.com/herdrdev/herdr/releases/tag/v0.9.4
