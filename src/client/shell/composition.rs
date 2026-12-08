@@ -74,6 +74,7 @@ impl ClientShellState {
             reveal_focused_workspace: &mut self.reveal_focused_workspace,
             reveal_focused_tab: &mut self.reveal_focused_tab,
             sidebar_collapsed: false,
+            mirrored: self.mirrored && layout.sidebar.width > 0,
             sidebar_section_split: self.sidebar_section_split,
             space_list_mode: self.space_list_mode,
             space_search: self.space_search.as_ref().filter(|_| search_visible),
@@ -100,25 +101,29 @@ impl ClientShellState {
             dragged_workspace_id: None,
             workspace_drop_indicator_row: None,
         };
-        if let Some(snapshot) = local_snapshot {
-            render::render_sidebar(
-                &mut buffer,
-                sidebar,
-                snapshot,
-                &self.config,
-                &mut render_state,
-                &mut self.hits,
-            );
-        } else {
-            super::endpoint_sidebar::render_expanded(
-                &mut buffer,
-                sidebar,
-                self.snapshot.as_deref(),
-                &self.config,
-                &mut render_state,
-                &mut self.hits,
-            );
-        }
+        let mirrored = render_state.mirrored;
+        let config = &self.config;
+        let active_snapshot = self.snapshot.as_deref();
+        render::render_sidebar_side(
+            &mut buffer,
+            sidebar,
+            mirrored,
+            &mut self.hits,
+            |buffer, area, hits| {
+                if let Some(snapshot) = local_snapshot {
+                    render::render_sidebar(buffer, area, snapshot, config, &mut render_state, hits);
+                } else {
+                    super::endpoint_sidebar::render_expanded(
+                        buffer,
+                        area,
+                        active_snapshot,
+                        config,
+                        &mut render_state,
+                        hits,
+                    );
+                }
+            },
+        );
         if !self.config.mouse_capture {
             self.hits = ShellHitMap::default();
         }
@@ -261,6 +266,7 @@ impl ClientShellState {
                 reveal_focused_workspace: &mut self.reveal_focused_workspace,
                 reveal_focused_tab: &mut self.reveal_focused_tab,
                 sidebar_collapsed: self.sidebar_collapsed,
+                mirrored: self.mirrored,
                 sidebar_section_split: self.sidebar_section_split,
                 space_list_mode: self.space_list_mode,
                 space_search: self.space_search.as_ref().filter(|_| search_visible),
@@ -293,6 +299,7 @@ impl ClientShellState {
             &layout,
             &mut self.files,
             self.active_endpoint_id.is_local(),
+            self.mirrored,
             &self.config.palette,
         );
         self.hits.panes = surface

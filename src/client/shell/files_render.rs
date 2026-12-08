@@ -9,6 +9,7 @@ use super::files_panel::{
     relative_path, FileRowKind, FilesFocus, FilesHits, FilesPanel, FILES_HEADER_ROWS,
     SEARCH_FILE_CAP,
 };
+use super::mirror::{render_edge_moved, Shift};
 use super::render::put_text;
 use super::state::ClientShellLayout;
 use crate::app::state::Palette;
@@ -18,6 +19,7 @@ pub(super) fn render_files_columns(
     layout: &ClientShellLayout,
     files: &mut FilesPanel,
     local: bool,
+    mirrored: bool,
     palette: &Palette,
 ) {
     files.hits = FilesHits::default();
@@ -50,14 +52,17 @@ pub(super) fn render_files_columns(
             .unwrap_or_default();
         let focused = files.focus == Some(FilesFocus::Viewer);
         if let Some(viewer) = files.viewer.as_mut() {
-            let rendered =
-                render_viewer(buffer, layout.file_viewer, viewer, &title, focused, palette);
+            // Mirrored, the viewer's separator faces the panes on its right.
+            let shift = if mirrored { Shift::Left } else { Shift::None };
+            let rendered = render_edge_moved(buffer, layout.file_viewer, shift, |buffer, area| {
+                render_viewer(buffer, area, viewer, &title, focused, palette)
+            });
             files.hits.viewer = layout.file_viewer;
             files.hits.viewer_close = rendered.close;
             files.hits.viewer_body = rendered.body;
         }
     }
-    render_panel(buffer, layout.files_panel, files, local, palette);
+    render_panel(buffer, layout.files_panel, files, local, mirrored, palette);
 }
 
 fn render_panel(
@@ -65,16 +70,23 @@ fn render_panel(
     area: Rect,
     files: &mut FilesPanel,
     local: bool,
+    mirrored: bool,
     palette: &Palette,
 ) {
     let base = Style::default().fg(palette.text).bg(palette.sidebar_bg);
     buffer.set_style(area, base);
     files.hits.panel = area;
-    files.hits.border = Rect::new(area.x, area.y, 1, area.height);
+    // The border faces the panes: left normally, right when mirrored.
+    let border_x = if mirrored {
+        area.right().saturating_sub(1)
+    } else {
+        area.x
+    };
+    files.hits.border = Rect::new(border_x, area.y, 1, area.height);
     for y in area.y..area.bottom() {
         put_text(
             buffer,
-            area.x,
+            border_x,
             y,
             1,
             "│",
@@ -84,7 +96,7 @@ fn render_panel(
         );
     }
     let inner = Rect::new(
-        area.x.saturating_add(1),
+        area.x.saturating_add(u16::from(!mirrored)),
         area.y,
         area.width.saturating_sub(1),
         area.height,

@@ -1,4 +1,5 @@
 use super::*;
+use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEventKind};
 
 fn prefs_path(tag: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("herdr-mirror-{tag}-{}.json", std::process::id()));
@@ -131,4 +132,179 @@ fn mirrored_surface_size_matches() {
         files_open_state(true).surface_size(160, 40),
         files_open_state(false).surface_size(160, 40)
     );
+}
+
+/// A scratch folder with `main.rs`, removed on drop.
+struct TempFolder(std::path::PathBuf);
+
+impl TempFolder {
+    fn new(tag: &str) -> Self {
+        let path =
+            std::env::temp_dir().join(format!("herdr-mirror-tree-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).expect("temp folder");
+        let lines = (1..=30)
+            .map(|line| format!("line {line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(path.join("main.rs"), lines).expect("write file");
+        Self(path.canonicalize().expect("canonical folder"))
+    }
+}
+
+impl Drop for TempFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn key(code: KeyCode) -> RawInputEvent {
+    RawInputEvent::Key(crate::input::TerminalKey::new(code, KeyModifiers::NONE))
+}
+
+fn mouse(kind: MouseEventKind, column: u16, row: u16) -> RawInputEvent {
+    RawInputEvent::Mouse(MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: KeyModifiers::empty(),
+    })
+}
+
+/// Mirrored shell with the files panel open on `folder` and `main.rs` in the viewer.
+fn mirrored_viewer_state(folder: &TempFolder) -> ClientShellState {
+    let mut projected = snapshot();
+    let cwd = folder.0.display().to_string();
+    projected.workspaces[0].new_workspace_cwd = cwd.clone();
+    projected.panes[0].cwd = Some(cwd.clone());
+    projected.panes[0].foreground_cwd = Some(cwd);
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.mirrored = true;
+    state.set_snapshot(Box::new(projected));
+    state.set_pane_surface(surface());
+    let mut outcome = ClientShellInput::default();
+    state.set_files_open(true, &mut outcome);
+    state.files.selected = state
+        .files
+        .rows()
+        .iter()
+        .position(|row| row.entry().is_some_and(|entry| entry.name == "main.rs"))
+        .expect("main.rs row");
+    state.handle_raw_events(vec![key(KeyCode::Enter)]);
+    assert!(state.files.viewer.is_some(), "viewer open");
+    state.set_pane_surface(surface());
+    state
+}
+
+fn column(frame: &FrameData, x: u16, rows: std::ops::Range<u16>) -> Vec<String> {
+    let lines = frame_rows(frame);
+    rows.map(|y| {
+        lines[usize::from(y)]
+            .chars()
+            .nth(usize::from(x))
+            .map(String::from)
+            .unwrap_or_default()
+    })
+    .collect()
+}
+
+#[test]
+fn mirrored_frame_draws_separators_on_inner_edges() {
+    let folder = TempFolder::new("frame");
+    let mut state = mirrored_viewer_state(&folder);
+    let frame = state.compose(160, 40).expect("frame");
+    let layout = state.layout(160, 40);
+    assert!(!layout.file_viewer.is_empty());
+    let sidebar = layout.sidebar;
+    assert_eq!(sidebar.right(), 160);
+    assert!(column(&frame, sidebar.x, 0..40)
+        .iter()
+        .all(|cell| cell == "│"));
+    assert!(column(&frame, sidebar.right() - 1, 0..40)
+        .iter()
+        .any(|cell| cell != "│"));
+    assert_eq!(state.hits.sidebar_divider.x, sidebar.x);
+    let spaces = cell_symbol_position(&frame, sidebar, "spaces");
+    assert!(spaces.0 > sidebar.x);
+
+    let panel = layout.files_panel;
+    assert_eq!(state.files.hits.border.x, panel.right() - 1);
+    assert!(column(&frame, panel.right() - 1, panel.y..panel.bottom())
+        .iter()
+        .all(|cell| cell == "│"));
+    assert!(cell_symbol_position(&frame, panel, "Files").0 < panel.right() - 1);
+
+    let viewer = layout.file_viewer;
+    assert!(
+        column(&frame, viewer.right() - 1, viewer.y..viewer.bottom())
+            .iter()
+            .all(|cell| cell == "│")
+    );
+    assert!(column(&frame, viewer.x, viewer.y..viewer.bottom())
+        .iter()
+        .any(|cell| cell != "│"));
+    let body = state.files.hits.viewer_body;
+    assert!(body.x >= viewer.x && body.right() < viewer.right());
+}
+
+#[test]
+fn mirrored_sidebar_hits_stay_inside_sidebar() {
+    let mut state = files_open_state(true);
+    state.compose(160, 40).expect("frame");
+    let sidebar = state.layout(160, 40).sidebar;
+    let inside = |rect: Rect| rect.x >= sidebar.x && rect.right() <= sidebar.right();
+    assert!(!state.hits.workspaces.is_empty());
+    assert!(state.hits.workspaces.iter().all(|hit| inside(hit.rect)));
+    assert!(inside(state.hits.space_search));
+    assert!(state.hits.space_search.x > sidebar.x);
+    assert_eq!(state.hits.sidebar_divider.x, sidebar.x);
+
+    let mut outcome = ClientShellInput::default();
+    state.record_binding(
+        crate::input::KeybindMatch::Action(crate::input::KeybindAction::ToggleSidebar),
+        &mut outcome,
+    );
+    state.set_pane_surface(surface());
+    let frame = state.compose(160, 40).expect("collapsed frame");
+    let strip = state.layout(160, 40).sidebar;
+    assert_eq!(strip.right(), 160);
+    assert_eq!(strip.width, 4);
+    assert!(column(&frame, strip.x, 0..40)
+        .iter()
+        .all(|cell| cell == "│"));
+    let in_strip = |rect: Rect| rect.x > strip.x && rect.right() <= strip.right();
+    assert!(in_strip(state.hits.session_switcher));
+    assert!(state.hits.workspaces.iter().all(|hit| in_strip(hit.rect)));
+}
+
+#[test]
+fn mirrored_viewer_selection_and_mention_work() {
+    let folder = TempFolder::new("viewer");
+    let mut state = mirrored_viewer_state(&folder);
+    state.compose(160, 40).expect("frame");
+    let body = state.files.hits.viewer_body;
+    assert!(!body.is_empty());
+    let x = body.x + 4;
+    state.handle_raw_events(vec![
+        mouse(MouseEventKind::Down(MouseButton::Left), x, body.y + 12),
+        mouse(MouseEventKind::Drag(MouseButton::Left), x, body.y + 13),
+        mouse(MouseEventKind::Up(MouseButton::Left), x, body.y + 13),
+    ]);
+    assert_eq!(
+        state
+            .files
+            .viewer
+            .as_ref()
+            .and_then(|viewer| viewer.selection()),
+        Some((12, 13))
+    );
+    state.handle_raw_events(vec![mouse(
+        MouseEventKind::Down(MouseButton::Right),
+        x,
+        body.y + 12,
+    )]);
+    let Some(ClientShellOverlay::ContextMenu(menu)) = state.overlay.as_ref() else {
+        panic!("files context menu");
+    };
+    assert_eq!(menu.items()[0].label.to_string(), "Mention to agent ▸");
 }

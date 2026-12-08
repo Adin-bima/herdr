@@ -245,6 +245,8 @@ pub(super) struct ShellRenderState<'a> {
     pub(super) reveal_focused_workspace: &'a mut bool,
     pub(super) reveal_focused_tab: &'a mut bool,
     pub(super) sidebar_collapsed: bool,
+    /// Sidebar on the right edge: its separator is drawn on its left.
+    pub(super) mirrored: bool,
     pub(super) sidebar_section_split: f32,
     pub(super) space_list_mode: super::space_list::SpaceListMode,
     pub(super) space_search: Option<&'a super::space_search::SpaceSearch>,
@@ -260,6 +262,27 @@ pub(super) struct ShellRenderState<'a> {
     pub(super) reveal_navigation_workspace: &'a mut bool,
     pub(super) dragged_workspace_id: Option<&'a str>,
     pub(super) workspace_drop_indicator_row: Option<u16>,
+}
+
+/// Draws the sidebar into `area`; when mirrored, its separator moves to the
+/// left edge so it faces the panes.
+pub(super) fn render_sidebar_side(
+    buffer: &mut Buffer,
+    area: Rect,
+    mirrored: bool,
+    hits: &mut ShellHitMap,
+    render: impl FnOnce(&mut Buffer, Rect, &mut ShellHitMap),
+) {
+    if !mirrored {
+        render(buffer, area, hits);
+        return;
+    }
+    super::mirror::render_edge_moved(buffer, area, super::mirror::Shift::Right, |buffer, area| {
+        render(buffer, area, hits)
+    });
+    if !hits.sidebar_divider.is_empty() {
+        hits.sidebar_divider.x = area.x;
+    }
 }
 
 pub(super) fn render_shell(
@@ -280,48 +303,46 @@ pub(super) fn render_shell(
         );
     }
     if layout.sidebar.width > 0 {
-        if state.endpoints.len() > 1 {
-            if state.sidebar_collapsed {
-                super::endpoint_sidebar::render_collapsed(
-                    buffer,
-                    layout.sidebar,
-                    config,
-                    &mut state,
-                    &mut hits,
-                );
-            } else {
-                super::endpoint_sidebar::render_expanded(
-                    buffer,
-                    layout.sidebar,
-                    Some(snapshot),
-                    config,
-                    &mut state,
-                    &mut hits,
-                );
-            }
-        } else if state.sidebar_collapsed {
-            render_collapsed_sidebar(
-                buffer,
-                layout.sidebar,
-                state.active_endpoint_id,
-                snapshot,
-                config,
-                state
-                    .selected_workspace_id
-                    .map(|target| target.workspace_id.as_str()),
-                state.session_menu_open,
-                &mut hits,
-            );
-        } else {
-            render_sidebar(
-                buffer,
-                layout.sidebar,
-                snapshot,
-                config,
-                &mut state,
-                &mut hits,
-            );
-        }
+        let mirrored = state.mirrored;
+        render_sidebar_side(
+            buffer,
+            layout.sidebar,
+            mirrored,
+            &mut hits,
+            |buffer, area, hits| {
+                if state.endpoints.len() > 1 {
+                    if state.sidebar_collapsed {
+                        super::endpoint_sidebar::render_collapsed(
+                            buffer, area, config, &mut state, hits,
+                        );
+                    } else {
+                        super::endpoint_sidebar::render_expanded(
+                            buffer,
+                            area,
+                            Some(snapshot),
+                            config,
+                            &mut state,
+                            hits,
+                        );
+                    }
+                } else if state.sidebar_collapsed {
+                    render_collapsed_sidebar(
+                        buffer,
+                        area,
+                        state.active_endpoint_id,
+                        snapshot,
+                        config,
+                        state
+                            .selected_workspace_id
+                            .map(|target| target.workspace_id.as_str()),
+                        state.session_menu_open,
+                        hits,
+                    );
+                } else {
+                    render_sidebar(buffer, area, snapshot, config, &mut state, hits);
+                }
+            },
+        );
     }
     if layout.tab_bar.height > 0 {
         render_tab_bar(
