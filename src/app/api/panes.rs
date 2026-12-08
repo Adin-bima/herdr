@@ -1,7 +1,7 @@
 use bytes::Bytes;
 
 use crate::api::schema::{
-    EventData, EventEnvelope, EventKind, PaneClearAgentAuthorityParams, PaneCopyMotion,
+    EventData, EventEnvelope, EventKind, PaneClearAgentAuthorityParams, PaneCopyMotion, PaneEditFileParams,
     PaneCopyMotionParams, PaneCopySearchDirection, PaneCopySearchParams, PaneCurrentParams,
     PaneDirection, PaneEdgesParams, PaneEdgesResult, PaneFocusDirectionParams,
     PaneFocusDirectionReason, PaneFocusDirectionResult, PaneInfo, PaneInputSetParams,
@@ -213,20 +213,57 @@ impl App {
         let Some((ws_idx, pane_id)) = self.parse_pane_id(&target.pane_id) else {
             return pane_not_found(id, &target.pane_id);
         };
-        let is_focused = self.state.active == Some(ws_idx)
-            && self
-                .state
-                .workspaces
-                .get(ws_idx)
-                .and_then(crate::workspace::Workspace::focused_pane_id)
-                == Some(pane_id);
-        if !is_focused {
+        if !self.is_focused_pane(ws_idx, pane_id) {
             return encode_error(id, "stale_pane_target", "pane is no longer focused");
         }
         match self.open_focused_scrollback_in_editor() {
             Ok(()) => encode_success(id, ResponseResult::Ok {}),
             Err(err) => encode_error(id, "scrollback_editor_failed", err.to_string()),
         }
+    }
+
+    pub(super) fn handle_pane_edit_file(&mut self, id: String, params: PaneEditFileParams) -> String {
+        let Some((ws_idx, pane_id)) = self.parse_pane_id(&params.pane_id) else {
+            return pane_not_found(id, &params.pane_id);
+        };
+        if !self.is_focused_pane(ws_idx, pane_id) {
+            return encode_error(id, "stale_pane_target", "pane is no longer focused");
+        }
+        let path = std::path::Path::new(&params.path);
+        let cwd = path.parent().filter(|_| path.is_absolute());
+        let (Some(cwd), Some(program)) = (cwd, params.editor.first()) else {
+            return encode_error(
+                id,
+                "invalid_edit_file",
+                "an editor and an absolute file path are required",
+            );
+        };
+        if program.is_empty() {
+            return encode_error(id, "invalid_edit_file", "the editor program is empty");
+        }
+        let argv = params
+            .editor
+            .iter()
+            .cloned()
+            .chain(std::iter::once(params.path.clone()))
+            .collect::<Vec<_>>();
+        match self.open_file_in_editor(&argv, cwd.to_path_buf()) {
+            Ok((ws_idx, new_pane)) => match self.pane_info(ws_idx, new_pane) {
+                Some(pane) => encode_success(id, ResponseResult::PaneInfo { pane }),
+                None => encode_error(id, "edit_file_failed", "the editor pane disappeared"),
+            },
+            Err(err) => encode_error(id, "edit_file_failed", err.to_string()),
+        }
+    }
+
+    fn is_focused_pane(&self, ws_idx: usize, pane_id: PaneId) -> bool {
+        self.state.active == Some(ws_idx)
+            && self
+                .state
+                .workspaces
+                .get(ws_idx)
+                .and_then(crate::workspace::Workspace::focused_pane_id)
+                == Some(pane_id)
     }
 
     pub(crate) fn pane_selection_text(
@@ -2790,6 +2827,46 @@ mod tests {
         );
 
         assert_eq!(metadata_error_code(&response), "stale_pane_target");
+        assert!(app.overlay_panes.is_empty());
+    }
+
+    #[tokio::test]
+    async fn api_edit_file_rejects_a_pane_that_is_no_longer_focused() {
+        let (mut app, public_pane_id, _pane_id) = app_with_scrollback_runtime();
+        app.state.active = None;
+
+        let response = app.handle_pane_edit_file(
+            "req".into(),
+            PaneEditFileParams {
+                pane_id: public_pane_id,
+                editor: vec!["/usr/bin/nano".into()],
+                path: "/tmp/file.txt".into(),
+            },
+        );
+
+        assert_eq!(metadata_error_code(&response), "stale_pane_target");
+        assert!(app.overlay_panes.is_empty());
+    }
+
+    #[tokio::test]
+    async fn api_edit_file_rejects_relative_paths_and_empty_editors() {
+        let (mut app, public_pane_id, _pane_id) = app_with_scrollback_runtime();
+        app.state.active = Some(0);
+        for (editor, path) in [
+            (vec!["/usr/bin/nano".to_owned()], "file.txt"),
+            (Vec::new(), "/tmp/file.txt"),
+            (vec![String::new()], "/tmp/file.txt"),
+        ] {
+            let response = app.handle_pane_edit_file(
+                "req".into(),
+                PaneEditFileParams {
+                    pane_id: public_pane_id.clone(),
+                    editor,
+                    path: path.into(),
+                },
+            );
+            assert_eq!(metadata_error_code(&response), "invalid_edit_file");
+        }
         assert!(app.overlay_panes.is_empty());
     }
 

@@ -341,12 +341,7 @@ impl App {
                 return Err(err);
             }
         };
-        let terminal_id = new_pane.terminal.id.clone();
-        self.terminal_runtimes
-            .insert(terminal_id.clone(), new_pane.runtime);
-        self.state
-            .remove_alias_shadowed_by_new_pane(new_pane.pane_id);
-        self.state.terminals.insert(terminal_id, new_pane.terminal);
+        self.install_new_pane(new_pane);
 
         if let Some(public_pane_id) = self.public_pane_id(ws_idx, pane_id) {
             self.state.toast = Some(crate::app::state::ToastNotification {
@@ -358,6 +353,30 @@ impl App {
             });
         }
         Ok(())
+    }
+
+    /// Opens `argv` (an editor and its file) in an overlay pane over the
+    /// focused pane, started in `cwd`. Returns the workspace and the new pane.
+    pub(crate) fn open_file_in_editor(
+        &mut self,
+        argv: &[String],
+        cwd: std::path::PathBuf,
+    ) -> std::io::Result<(usize, crate::layout::PaneId)> {
+        let (env, _) = self.custom_command_env();
+        let (ws_idx, new_pane) =
+            self.spawn_overlay_argv_command(argv, Some(cwd), env, Vec::new())?;
+        let pane_id = new_pane.pane_id;
+        self.install_new_pane(new_pane);
+        Ok((ws_idx, pane_id))
+    }
+
+    fn install_new_pane(&mut self, new_pane: crate::workspace::NewPane) {
+        let terminal_id = new_pane.terminal.id.clone();
+        self.terminal_runtimes
+            .insert(terminal_id.clone(), new_pane.runtime);
+        self.state
+            .remove_alias_shadowed_by_new_pane(new_pane.pane_id);
+        self.state.terminals.insert(terminal_id, new_pane.terminal);
     }
 
     fn spawn_pane_command(
