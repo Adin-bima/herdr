@@ -266,3 +266,4 @@ mod mouse_selection;
 mod popup_focus_projection;
 mod session_switcher;
 mod startup_overlays;
+mod tab_merge;

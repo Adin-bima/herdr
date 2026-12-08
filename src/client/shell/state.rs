@@ -661,6 +661,8 @@ impl ClientShellOverlay {
 #[derive(Debug)]
 pub(super) enum PendingEndpointKind {
     Generic,
+    TabMergeLayout(Box<super::tab_merge::TabMerge>),
+    TabMergeMove(Box<super::tab_merge::TabMerge>),
     ProductAnnouncementDismiss {
         version: String,
         id: String,

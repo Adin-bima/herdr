@@ -6,6 +6,7 @@
 //! focused pane, then every split is recreated by splitting the first pane of
 //! its first child, which reproduces directions and ratios exactly.
 
+use super::*;
 use crate::api::schema::{PaneLayoutSnapshot, SplitDirection};
 
 /// One `pane.move` into the target tab.
@@ -43,7 +44,12 @@ pub(crate) fn tab_merge_steps(layout: &PaneLayoutSnapshot) -> Option<Vec<TabMerg
     let splits = layout
         .splits
         .iter()
-        .map(|split| Some((split_path(&split.id)?, (split.direction.clone(), split.ratio))))
+        .map(|split| {
+            Some((
+                split_path(&split.id)?,
+                (split.direction.clone(), split.ratio),
+            ))
+        })
         .collect::<Option<std::collections::HashMap<_, _>>>()?;
     let mut panes = layout.panes.iter().map(|pane| pane.pane_id.clone());
     let tree = build_tree(&mut String::new(), &splits, &mut panes)?;
@@ -112,6 +118,194 @@ fn expand(node: &LayoutNode, steps: &mut Vec<TabMergeStep>) {
     });
     expand(first, steps);
     expand(second, steps);
+}
+
+/// Display name of a tab in merge menus and notices.
+pub(super) fn tab_merge_label(tab: &crate::protocol::ClientShellTab) -> String {
+    if tab.label == tab.number.to_string() {
+        format!("Tab {}", tab.number)
+    } else {
+        format!("{}: {}", tab.number, tab.label)
+    }
+}
+
+/// A merge in flight: the moves still to send and what already moved.
+#[derive(Debug)]
+pub(super) struct TabMerge {
+    source_label: String,
+    target_tab_id: String,
+    target_label: String,
+    focus_pane_id: Option<String>,
+    steps: std::collections::VecDeque<TabMergeStep>,
+    moved: usize,
+    renamed: std::collections::HashMap<String, String>,
+}
+
+impl TabMerge {
+    fn resolve(&self, pane_id: String) -> String {
+        self.renamed.get(&pane_id).cloned().unwrap_or(pane_id)
+    }
+}
+
+impl ClientShellState {
+    /// Start moving every pane of `source_tab_id` into `target_tab_id`.
+    pub(super) fn begin_tab_merge(
+        &mut self,
+        source_tab_id: &str,
+        target_tab_id: &str,
+        outcome: &mut ClientShellInput,
+    ) {
+        use crate::api::schema::{Method, PaneLayoutParams, PaneZoomMode, PaneZoomParams};
+
+        let Some(snapshot) = self.snapshot.as_deref() else {
+            return;
+        };
+        let tab = |tab_id: &str| snapshot.tabs.iter().find(|tab| tab.tab_id == tab_id);
+        let pane_in = |tab_id: &str| {
+            snapshot
+                .panes
+                .iter()
+                .find(|pane| pane.tab_id == tab_id)
+                .map(|pane| pane.pane_id.clone())
+        };
+        let (Some(source), Some(target)) = (tab(source_tab_id), tab(target_tab_id)) else {
+            return;
+        };
+        if source.tab_id == target.tab_id || source.workspace_id != target.workspace_id {
+            return;
+        }
+        let Some(source_pane_id) = pane_in(source_tab_id) else {
+            return;
+        };
+        let unzoom = [source, target]
+            .into_iter()
+            .filter(|tab| tab.zoomed)
+            .filter_map(|tab| pane_in(&tab.tab_id))
+            .collect::<Vec<_>>();
+        let merge = TabMerge {
+            source_label: tab_merge_label(source),
+            target_tab_id: target.tab_id.clone(),
+            target_label: tab_merge_label(target),
+            focus_pane_id: None,
+            steps: Default::default(),
+            moved: 0,
+            renamed: Default::default(),
+        };
+        for pane_id in unzoom {
+            self.push_endpoint_method(
+                Method::PaneZoom(PaneZoomParams {
+                    pane_id: Some(pane_id),
+                    mode: PaneZoomMode::Off,
+                }),
+                outcome,
+            );
+        }
+        self.push_endpoint_method_with_kind(
+            Method::PaneLayout(PaneLayoutParams {
+                pane_id: Some(source_pane_id),
+            }),
+            PendingEndpointKind::TabMergeLayout(Box::new(merge)),
+            outcome,
+        );
+    }
+
+    /// Continue or stop a merge after one of its requests answered.
+    pub(super) fn handle_tab_merge_result(
+        &mut self,
+        kind: PendingEndpointKind,
+        result: Result<crate::api::schema::ResponseResult, ClientShellEndpointError>,
+        outcome: &mut ClientShellInput,
+    ) -> bool {
+        use crate::api::schema::{PaneMoveReason, ResponseResult};
+
+        match kind {
+            PendingEndpointKind::TabMergeLayout(mut merge) => match result {
+                Ok(ResponseResult::PaneLayout { layout }) => match tab_merge_steps(&layout) {
+                    Some(steps) => {
+                        merge.focus_pane_id = Some(layout.focused_pane_id);
+                        merge.steps = steps.into();
+                        self.send_next_tab_merge_move(merge, outcome)
+                    }
+                    None => self.stop_tab_merge(&merge, "its layout could not be read"),
+                },
+                Ok(_) => self.stop_tab_merge(&merge, "unexpected server response"),
+                Err(error) => self.stop_tab_merge(&merge, &error.message),
+            },
+            PendingEndpointKind::TabMergeMove(mut merge) => match result {
+                Ok(ResponseResult::PaneMove { move_result }) if move_result.changed => {
+                    merge.moved += 1;
+                    merge
+                        .renamed
+                        .insert(move_result.previous_pane_id, move_result.pane.pane_id);
+                    self.send_next_tab_merge_move(merge, outcome)
+                }
+                Ok(ResponseResult::PaneMove { move_result }) => {
+                    let reason = match move_result.reason {
+                        Some(PaneMoveReason::ZoomedTab) => "a tab is zoomed",
+                        Some(PaneMoveReason::SameTab) => "the pane is already in that tab",
+                        None => "the server did not move the pane",
+                    };
+                    self.stop_tab_merge(&merge, reason)
+                }
+                Ok(_) => self.stop_tab_merge(&merge, "unexpected server response"),
+                Err(error) => self.stop_tab_merge(&merge, &error.message),
+            },
+            _ => false,
+        }
+    }
+
+    fn send_next_tab_merge_move(
+        &mut self,
+        mut merge: Box<TabMerge>,
+        outcome: &mut ClientShellInput,
+    ) -> bool {
+        use crate::api::schema::{Method, PaneMoveDestination, PaneMoveParams, PaneTarget};
+
+        let Some(step) = merge.steps.pop_front() else {
+            if let Some(pane_id) = merge.focus_pane_id.take() {
+                let pane_id = merge.resolve(pane_id);
+                self.push_endpoint_method(Method::PaneFocus(PaneTarget { pane_id }), outcome);
+            }
+            return true;
+        };
+        let method = Method::PaneMove(PaneMoveParams {
+            pane_id: merge.resolve(step.pane_id),
+            destination: PaneMoveDestination::Tab {
+                tab_id: merge.target_tab_id.clone(),
+                target_pane_id: step.target_pane_id.map(|pane_id| merge.resolve(pane_id)),
+                split: step.split,
+                ratio: step.ratio,
+            },
+            focus: true,
+        });
+        self.push_endpoint_method_with_kind(
+            method,
+            PendingEndpointKind::TabMergeMove(merge),
+            outcome,
+        );
+        true
+    }
+
+    fn stop_tab_merge(&mut self, merge: &TabMerge, reason: &str) -> bool {
+        let body = if merge.moved == 0 {
+            format!(
+                "Couldn't merge tab \"{}\" into \"{}\": {reason}",
+                merge.source_label, merge.target_label
+            )
+        } else {
+            format!(
+                "Tab \"{}\" was only partly merged into \"{}\": {reason}",
+                merge.source_label, merge.target_label
+            )
+        };
+        self.push_endpoint_notice(
+            ClientEndpointNoticeKind::Rejected,
+            "tab_merge",
+            "Merge stopped",
+            body,
+        );
+        true
+    }
 }
 
 #[cfg(test)]
