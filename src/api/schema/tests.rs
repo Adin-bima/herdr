@@ -329,6 +329,7 @@ fn pane_edit_file_request_round_trips() {
             pane_id: "w1:p1".into(),
             editor: vec!["/usr/bin/micro".into()],
             path: "/repo/my file.rs".into(),
+            ratio: None,
         }),
     };
     let json = serde_json::to_value(&request).unwrap();

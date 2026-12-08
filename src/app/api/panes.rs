@@ -246,7 +246,7 @@ impl App {
             return encode_error(id, "invalid_edit_file", "the editor program is empty");
         }
         let argv = editor_argv(&params.editor, &params.path);
-        match self.open_file_in_editor(&argv, cwd.to_path_buf()) {
+        match self.open_file_in_editor(&argv, cwd.to_path_buf(), params.ratio) {
             Ok((ws_idx, new_pane)) => match self.pane_info(ws_idx, new_pane) {
                 Some(pane) => encode_success(id, ResponseResult::PaneInfo { pane }),
                 None => encode_error(id, "edit_file_failed", "the editor pane disappeared"),
@@ -2858,11 +2858,81 @@ mod tests {
                 pane_id: public_pane_id,
                 editor: vec!["/usr/bin/nano".into()],
                 path: "/tmp/file.txt".into(),
+                ratio: None,
             },
         );
 
         assert_eq!(metadata_error_code(&response), "stale_pane_target");
         assert!(app.overlay_panes.is_empty());
+    }
+
+    #[tokio::test]
+    async fn api_edit_file_opens_a_resizable_split_beside_the_focused_pane() {
+        let (mut app, public_pane_id, pane_id) = app_with_scrollback_runtime();
+        app.state.active = Some(0);
+        app.state.workspaces[0].tabs[0].zoomed = true;
+        app.state.view.terminal_area = ratatui::layout::Rect::new(0, 0, 100, 30);
+
+        let response = app.handle_pane_edit_file(
+            "req".into(),
+            PaneEditFileParams {
+                pane_id: public_pane_id,
+                editor: vec![
+                    "/bin/sh".into(),
+                    "-c".into(),
+                    "sleep 30".into(),
+                    "sh".into(),
+                ],
+                path: "/tmp/file.txt".into(),
+                ratio: Some(0.7),
+            },
+        );
+        assert!(!response.contains("\"error\""), "{response}");
+        let editor = *app.overlay_panes.keys().next().expect("editor pane");
+
+        let split_ratio = |app: &App| match app.state.workspaces[0].tabs[0].layout.root() {
+            crate::layout::Node::Split {
+                direction, ratio, ..
+            } => {
+                assert_eq!(*direction, ratatui::layout::Direction::Horizontal);
+                *ratio
+            }
+            crate::layout::Node::Pane(_) => panic!("expected a split"),
+        };
+        let tab = &app.state.workspaces[0].tabs[0];
+        assert!(!tab.zoomed, "the editor must show its border");
+        assert_eq!(tab.layout.focused(), editor);
+        assert!((split_ratio(&app) - 0.7).abs() < 1e-6);
+
+        let response = app.handle_pane_resize(
+            "req".into(),
+            PaneResizeParams {
+                pane_id: None,
+                direction: PaneDirection::Left,
+                amount: Some(0.1),
+            },
+        );
+        assert!(!response.contains("\"error\""), "{response}");
+        assert!(
+            (split_ratio(&app) - 0.6).abs() < 1e-3,
+            "{}",
+            split_ratio(&app)
+        );
+        assert!(app.overlay_panes.contains_key(&editor));
+
+        app.handle_internal_event(crate::events::AppEvent::PaneDied {
+            pane_id: editor,
+            exit_reason: crate::platform::ChildExitReason::Exited,
+        });
+        let tab = &app.state.workspaces[0].tabs[0];
+        assert_eq!(tab.layout.pane_ids(), vec![pane_id]);
+        assert_eq!(tab.layout.focused(), pane_id);
+        assert!(tab.zoomed);
+        assert!(app.overlay_panes.is_empty());
+
+        for (_, runtime) in app.terminal_runtimes.drain() {
+            runtime.shutdown();
+        }
     }
 
     #[tokio::test]
@@ -2880,6 +2950,7 @@ mod tests {
                     pane_id: public_pane_id.clone(),
                     editor,
                     path: path.into(),
+                    ratio: None,
                 },
             );
             assert_eq!(metadata_error_code(&response), "invalid_edit_file");

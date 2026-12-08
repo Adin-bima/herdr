@@ -1205,3 +1205,155 @@ fn root_does_not_follow_the_editor_pane() {
     publish_editor_pane(&mut state, None);
     assert_eq!(state.files.root_path().map(Path::to_path_buf), root);
 }
+
+/// A pane surface with the focused pane and the editor split right of it.
+fn editor_split_surface() -> PaneSurfaceFrame {
+    let mut frame = surface();
+    let mut editor = frame.panes[0].clone();
+    frame.panes[0].focused = false;
+    frame.panes[0].rect.width = 2;
+    editor.pane_id = "pane_7".into();
+    editor.rect.x = 3;
+    editor.rect.width = 1;
+    frame.panes.push(editor);
+    frame.splits.push(PaneSurfaceSplit {
+        direction: PaneSurfaceSplitDirection::Horizontal,
+        pos: 2,
+        area: SurfaceRect {
+            x: 0,
+            y: 0,
+            width: 4,
+            height: 2,
+        },
+        hit_rect: SurfaceRect {
+            x: 2,
+            y: 0,
+            width: 1,
+            height: 2,
+        },
+        path: Vec::new(),
+    });
+    frame
+}
+
+/// Opens the editor and puts its pane on screen beside the focused pane.
+fn editing_state(tree: &TempTree) -> ClientShellState {
+    let mut state = viewer_state(tree);
+    let (request_id, _) = press_edit(&mut state);
+    state.handle_endpoint_result("boot-1", &request_id, Ok(editor_pane_result("pane_7")));
+    publish_editor_pane(&mut state, Some(&tree.0.join("src")));
+    let mut frame = editor_split_surface();
+    frame.projection_revision = state.snapshot.as_deref().expect("snapshot").revision;
+    state.set_pane_surface(frame);
+    state.compose(160, 40).expect("frame");
+    assert_eq!(state.hits.pane_splits.len(), 1, "editor border is a split");
+    state
+}
+
+#[test]
+fn edit_request_sizes_the_editor_split_to_the_viewer_width() {
+    let tree = TempTree::new();
+    let mut state = viewer_state(&tree);
+    let viewer = state.files.hits.viewer.width;
+    assert!(viewer > 0);
+    let (_, params) = press_edit(&mut state);
+    // The focused pane keeps its 4 columns; the editor gets the viewer's.
+    let expected = 4.0 / f32::from(4 + viewer);
+    let ratio = params.ratio.expect("ratio");
+    assert!(
+        (ratio - expected).abs() < f32::EPSILON,
+        "{ratio} != {expected}"
+    );
+}
+
+#[test]
+fn edit_request_leaves_the_ratio_to_the_endpoint_without_a_surface() {
+    let tree = TempTree::new();
+    let mut state = viewer_state(&tree);
+    state.pane_surface = None;
+    let (_, params) = press_edit(&mut state);
+    assert_eq!(params.ratio, None);
+}
+
+#[test]
+fn resize_mode_resizes_the_editor_pane() {
+    let tree = TempTree::new();
+    let mut state = editing_state(&tree);
+    assert!(state.files.viewer.is_none());
+    let width = state.files.width;
+    state.handle_input_bytes(&[0x02]);
+    state.handle_input_bytes(b"r");
+    assert_eq!(state.mode, ClientShellMode::Resize);
+    for (key, direction) in [
+        (&b"h"[..], crate::api::schema::PaneDirection::Left),
+        (&b"l"[..], crate::api::schema::PaneDirection::Right),
+    ] {
+        let resize = state.handle_input_bytes(key);
+        let [ClientShellAction::Endpoint { request, .. }] = &resize.actions[..] else {
+            panic!("editor resize should use the endpoint API");
+        };
+        assert!(matches!(
+            &request.method,
+            crate::api::schema::Method::PaneResize(params)
+                if params.pane_id.as_deref() == Some("pane_7") && params.direction == direction
+        ));
+    }
+    assert_eq!(state.files.width, width, "the files edge stays put");
+    state.handle_input_bytes(b"\r");
+    assert_eq!(state.mode, ClientShellMode::Terminal);
+}
+
+#[test]
+fn dragging_the_editor_border_sets_the_split_ratio() {
+    let tree = TempTree::new();
+    let mut state = editing_state(&tree);
+    let width = state.files.width;
+    let split = state.hits.pane_splits[0].clone();
+    let mouse = |kind, column| {
+        RawInputEvent::Mouse(MouseEvent {
+            kind,
+            column,
+            row: split.hit_rect.y,
+            modifiers: KeyModifiers::empty(),
+        })
+    };
+    state.handle_raw_events(vec![mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        split.hit_rect.x,
+    )]);
+    let drag = state.handle_raw_events(vec![mouse(
+        MouseEventKind::Drag(MouseButton::Left),
+        split.area.x + 1,
+    )]);
+    let [ClientShellAction::Endpoint { request, .. }] = &drag.actions[..] else {
+        panic!("editor border drag should use the endpoint API");
+    };
+    assert!(matches!(
+        &request.method,
+        crate::api::schema::Method::LayoutSetSplitRatio(params)
+            if params.path.is_empty() && params.ratio < 0.5
+    ));
+    state.handle_raw_events(vec![mouse(
+        MouseEventKind::Up(MouseButton::Left),
+        split.area.x + 1,
+    )]);
+    assert!(state.chrome_drag.is_none());
+    assert_eq!(state.files.width, width, "the files edge stays put");
+}
+
+#[test]
+fn editor_exit_after_resize_restores_the_viewer() {
+    let tree = TempTree::new();
+    let mut state = editing_state(&tree);
+    state.handle_input_bytes(&[0x02]);
+    state.handle_input_bytes(b"r");
+    state.handle_input_bytes(b"h");
+    state.handle_input_bytes(b"\r");
+    publish_editor_pane(&mut state, None);
+    state.set_pane_surface(surface());
+    state.compose(160, 40).expect("frame");
+    let viewer = state.files.viewer.as_ref().expect("viewer back");
+    assert_eq!(state.files.focus, Some(FilesFocus::Viewer));
+    assert_eq!(viewer.path, tree.0.join("src/main.rs"));
+    assert!(state.files.edit.is_none());
+}

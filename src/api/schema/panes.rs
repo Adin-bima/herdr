@@ -47,9 +47,9 @@ crate::cli::projection::cli_params! {
     }
 }
 
-/// Opens a local file in an editor pane over the focused pane; it closes when
-/// the editor exits.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+/// Opens a local file in an editor pane split right of the focused pane; it
+/// closes when the editor exits.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct PaneEditFileParams {
     /// The focused pane the editor opens over.
     pub pane_id: String,
@@ -57,6 +57,9 @@ pub struct PaneEditFileParams {
     pub editor: Vec<String>,
     /// Absolute path of the file.
     pub path: String,
+    /// Share of the focused pane's width it keeps; the editor gets the rest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ratio: Option<f32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

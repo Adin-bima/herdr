@@ -127,7 +127,7 @@ impl ClientShellState {
             .refresh(root.as_deref(), std::time::Instant::now());
     }
 
-    /// Opens the viewed file in an editor pane over the focused pane.
+    /// Opens the viewed file in an editor pane split beside the focused pane.
     fn edit_viewed_file(&mut self, outcome: &mut ClientShellInput) {
         if self.files.edit.is_some() {
             return;
@@ -157,10 +157,29 @@ impl ClientShellState {
                 pane_id,
                 editor,
                 path: path.display().to_string(),
+                ratio: self.editor_split_ratio(),
             });
         if self.push_endpoint_method_with_kind(method, PendingEndpointKind::FileEdit, outcome) {
             self.files.edit = Some(Default::default());
         }
+    }
+
+    /// Share of the focused pane's width that leaves the editor about the
+    /// viewer's width once the viewer is hidden. `None` when unknown.
+    pub(super) fn editor_split_ratio(&self) -> Option<f32> {
+        let viewer = self.files.hits.viewer.width;
+        let pane = self
+            .pane_surface
+            .as_ref()?
+            .panes
+            .iter()
+            .find(|pane| pane.focused)?
+            .rect
+            .width;
+        if viewer == 0 || pane == 0 {
+            return None;
+        }
+        Some(f32::from(pane) / f32::from(pane + viewer))
     }
 
     /// Records the editor pane from the endpoint's answer; a failed request

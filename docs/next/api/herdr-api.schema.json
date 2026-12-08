@@ -2588,7 +2588,7 @@
           "type": "object"
         },
         "PaneEditFileParams": {
-          "description": "Opens a local file in an editor pane over the focused pane; it closes when\nthe editor exits.",
+          "description": "Opens a local file in an editor pane split right of the focused pane; it\ncloses when the editor exits.",
           "properties": {
             "editor": {
               "description": "Editor program and its arguments; the file is appended as one argument.",
@@ -2604,6 +2604,14 @@
             "path": {
               "description": "Absolute path of the file.",
               "type": "string"
+            },
+            "ratio": {
+              "description": "Share of the focused pane's width it keeps; the editor gets the rest.",
+              "format": "float",
+              "type": [
+                "number",
+                "null"
+              ]
             }
           },
           "required": [
