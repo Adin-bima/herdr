@@ -1182,6 +1182,9 @@ impl App {
             Method::PaneEditScrollback(target) => {
                 return self.handle_pane_edit_scrollback(request.id, target);
             }
+            Method::PaneEditFile(params) => {
+                return self.handle_pane_edit_file(request.id, params);
+            }
             Method::PaneSelectionRead(params) => {
                 return self.handle_pane_selection_read(request.id, params);
             }

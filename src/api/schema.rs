@@ -106,6 +106,7 @@ operations::define_operations! {
     PaneScroll(PaneScrollParams) => "pane.scroll", true, true;
     PaneClear(PaneTarget) => "pane.clear", true, true;
     PaneEditScrollback(PaneTarget) => "pane.edit_scrollback", true, true;
+    PaneEditFile(PaneEditFileParams) => "pane.edit_file", true, true;
     PaneSelectionRead(PaneSelectionReadParams) => "pane.selection.read", false, true;
     PaneCopyMotion(PaneCopyMotionParams) => "pane.copy_motion", false, true;
     PaneCopySearch(PaneCopySearchParams) => "pane.copy_search", false, true;

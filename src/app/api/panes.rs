@@ -3,7 +3,7 @@ use bytes::Bytes;
 use crate::api::schema::{
     EventData, EventEnvelope, EventKind, PaneClearAgentAuthorityParams, PaneCopyMotion,
     PaneCopyMotionParams, PaneCopySearchDirection, PaneCopySearchParams, PaneCurrentParams,
-    PaneDirection, PaneEdgesParams, PaneEdgesResult, PaneFocusDirectionParams,
+    PaneDirection, PaneEdgesParams, PaneEdgesResult, PaneEditFileParams, PaneFocusDirectionParams,
     PaneFocusDirectionReason, PaneFocusDirectionResult, PaneInfo, PaneInputSetParams,
     PaneLayoutPane, PaneLayoutParams, PaneLayoutRect, PaneLayoutSnapshot, PaneLayoutSplit,
     PaneListParams, PaneMoveDestination, PaneMoveParams, PaneMoveReason, PaneMoveResult,
@@ -213,20 +213,56 @@ impl App {
         let Some((ws_idx, pane_id)) = self.parse_pane_id(&target.pane_id) else {
             return pane_not_found(id, &target.pane_id);
         };
-        let is_focused = self.state.active == Some(ws_idx)
-            && self
-                .state
-                .workspaces
-                .get(ws_idx)
-                .and_then(crate::workspace::Workspace::focused_pane_id)
-                == Some(pane_id);
-        if !is_focused {
+        if !self.is_focused_pane(ws_idx, pane_id) {
             return encode_error(id, "stale_pane_target", "pane is no longer focused");
         }
         match self.open_focused_scrollback_in_editor() {
             Ok(()) => encode_success(id, ResponseResult::Ok {}),
             Err(err) => encode_error(id, "scrollback_editor_failed", err.to_string()),
         }
+    }
+
+    pub(super) fn handle_pane_edit_file(
+        &mut self,
+        id: String,
+        params: PaneEditFileParams,
+    ) -> String {
+        let Some((ws_idx, pane_id)) = self.parse_pane_id(&params.pane_id) else {
+            return pane_not_found(id, &params.pane_id);
+        };
+        if !self.is_focused_pane(ws_idx, pane_id) {
+            return encode_error(id, "stale_pane_target", "pane is no longer focused");
+        }
+        let path = std::path::Path::new(&params.path);
+        let cwd = path.parent().filter(|_| path.is_absolute());
+        let (Some(cwd), Some(program)) = (cwd, params.editor.first()) else {
+            return encode_error(
+                id,
+                "invalid_edit_file",
+                "an editor and an absolute file path are required",
+            );
+        };
+        if program.is_empty() {
+            return encode_error(id, "invalid_edit_file", "the editor program is empty");
+        }
+        let argv = editor_argv(&params.editor, &params.path);
+        match self.open_file_in_editor(&argv, cwd.to_path_buf(), params.ratio) {
+            Ok((ws_idx, new_pane)) => match self.pane_info(ws_idx, new_pane) {
+                Some(pane) => encode_success(id, ResponseResult::PaneInfo { pane }),
+                None => encode_error(id, "edit_file_failed", "the editor pane disappeared"),
+            },
+            Err(err) => encode_error(id, "edit_file_failed", err.to_string()),
+        }
+    }
+
+    fn is_focused_pane(&self, ws_idx: usize, pane_id: PaneId) -> bool {
+        self.state.active == Some(ws_idx)
+            && self
+                .state
+                .workspaces
+                .get(ws_idx)
+                .and_then(crate::workspace::Workspace::focused_pane_id)
+                == Some(pane_id)
     }
 
     pub(crate) fn pane_selection_text(
@@ -2320,6 +2356,15 @@ fn validate_optional_resume_argv(argv: Option<&[String]>) -> Result<(), String> 
     argv.map_or(Ok(()), crate::agent_resume::validate_resume_argv)
 }
 
+/// The editor command followed by the file as one argument; no shell runs.
+fn editor_argv(editor: &[String], path: &str) -> Vec<String> {
+    editor
+        .iter()
+        .cloned()
+        .chain(std::iter::once(path.to_owned()))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2790,6 +2835,126 @@ mod tests {
         );
 
         assert_eq!(metadata_error_code(&response), "stale_pane_target");
+        assert!(app.overlay_panes.is_empty());
+    }
+
+    #[test]
+    fn editor_argv_keeps_the_path_as_one_argument() {
+        let editor = vec!["/bin/code".to_owned(), "--wait".to_owned()];
+        assert_eq!(
+            editor_argv(&editor, "/repo/my file;rm -rf x.rs"),
+            ["/bin/code", "--wait", "/repo/my file;rm -rf x.rs"]
+        );
+    }
+
+    #[tokio::test]
+    async fn api_edit_file_rejects_a_pane_that_is_no_longer_focused() {
+        let (mut app, public_pane_id, _pane_id) = app_with_scrollback_runtime();
+        app.state.active = None;
+
+        let response = app.handle_pane_edit_file(
+            "req".into(),
+            PaneEditFileParams {
+                pane_id: public_pane_id,
+                editor: vec!["/usr/bin/nano".into()],
+                path: "/tmp/file.txt".into(),
+                ratio: None,
+            },
+        );
+
+        assert_eq!(metadata_error_code(&response), "stale_pane_target");
+        assert!(app.overlay_panes.is_empty());
+    }
+
+    #[tokio::test]
+    async fn api_edit_file_opens_a_resizable_split_beside_the_focused_pane() {
+        let (mut app, public_pane_id, pane_id) = app_with_scrollback_runtime();
+        app.state.active = Some(0);
+        app.state.workspaces[0].tabs[0].zoomed = true;
+        app.state.view.terminal_area = ratatui::layout::Rect::new(0, 0, 100, 30);
+
+        let response = app.handle_pane_edit_file(
+            "req".into(),
+            PaneEditFileParams {
+                pane_id: public_pane_id,
+                editor: vec![
+                    "/bin/sh".into(),
+                    "-c".into(),
+                    "sleep 30".into(),
+                    "sh".into(),
+                ],
+                path: "/tmp/file.txt".into(),
+                ratio: Some(0.7),
+            },
+        );
+        assert!(!response.contains("\"error\""), "{response}");
+        let editor = *app.overlay_panes.keys().next().expect("editor pane");
+
+        let split_ratio = |app: &App| match app.state.workspaces[0].tabs[0].layout.root() {
+            crate::layout::Node::Split {
+                direction, ratio, ..
+            } => {
+                assert_eq!(*direction, ratatui::layout::Direction::Horizontal);
+                *ratio
+            }
+            crate::layout::Node::Pane(_) => panic!("expected a split"),
+        };
+        let tab = &app.state.workspaces[0].tabs[0];
+        assert!(!tab.zoomed, "the editor must show its border");
+        assert_eq!(tab.layout.focused(), editor);
+        assert!((split_ratio(&app) - 0.7).abs() < 1e-6);
+
+        let response = app.handle_pane_resize(
+            "req".into(),
+            PaneResizeParams {
+                pane_id: None,
+                direction: PaneDirection::Left,
+                amount: Some(0.1),
+            },
+        );
+        assert!(!response.contains("\"error\""), "{response}");
+        assert!(
+            (split_ratio(&app) - 0.6).abs() < 1e-3,
+            "{}",
+            split_ratio(&app)
+        );
+        assert!(app.overlay_panes.contains_key(&editor));
+
+        app.handle_internal_event(crate::events::AppEvent::PaneDied {
+            pane_id: editor,
+            exit_reason: crate::platform::ChildExitReason::Exited,
+        });
+        let tab = &app.state.workspaces[0].tabs[0];
+        assert_eq!(tab.layout.pane_ids(), vec![pane_id]);
+        assert_eq!(tab.layout.focused(), pane_id);
+        assert!(tab.zoomed);
+        assert!(app.overlay_panes.is_empty());
+
+        for (_, runtime) in app.terminal_runtimes.drain() {
+            runtime.shutdown();
+        }
+    }
+
+    #[tokio::test]
+    async fn api_edit_file_rejects_relative_paths_and_empty_editors() {
+        let (mut app, public_pane_id, _pane_id) = app_with_scrollback_runtime();
+        app.state.active = Some(0);
+        for (editor, path) in [
+            (vec!["/usr/bin/nano".to_owned()], "file.txt"),
+            (Vec::new(), "/tmp/file.txt"),
+            (vec![String::new()], "/tmp/file.txt"),
+        ] {
+            let response = app.handle_pane_edit_file(
+                "req".into(),
+                PaneEditFileParams {
+                    pane_id: public_pane_id.clone(),
+                    editor,
+                    path: path.into(),
+                    ratio: None,
+                },
+            );
+            assert_eq!(metadata_error_code(&response), "invalid_edit_file");
+        }
         assert!(app.overlay_panes.is_empty());
     }
 

@@ -8,6 +8,16 @@ use ratatui::layout::Direction;
 
 use super::{App, Mode};
 
+/// Where an overlay command pane opens.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum OverlayPlacement {
+    /// Zoomed over the whole tab.
+    Zoomed,
+    /// Right of the focused pane, a normal split the user can resize;
+    /// `ratio` is the focused pane's share.
+    Beside { ratio: f32 },
+}
+
 static NEXT_COMMAND_NAMESPACE: AtomicU64 = AtomicU64::new(1);
 
 pub(super) fn new_command_namespace() -> String {
@@ -341,12 +351,7 @@ impl App {
                 return Err(err);
             }
         };
-        let terminal_id = new_pane.terminal.id.clone();
-        self.terminal_runtimes
-            .insert(terminal_id.clone(), new_pane.runtime);
-        self.state
-            .remove_alias_shadowed_by_new_pane(new_pane.pane_id);
-        self.state.terminals.insert(terminal_id, new_pane.terminal);
+        self.install_new_pane(new_pane);
 
         if let Some(public_pane_id) = self.public_pane_id(ws_idx, pane_id) {
             self.state.toast = Some(crate::app::state::ToastNotification {
@@ -358,6 +363,35 @@ impl App {
             });
         }
         Ok(())
+    }
+
+    /// Opens `argv` (an editor and its file) in a pane split right of the
+    /// focused pane, started in `cwd`; `ratio` is the focused pane's share.
+    /// Returns the workspace and the new pane.
+    pub(crate) fn open_file_in_editor(
+        &mut self,
+        argv: &[String],
+        cwd: std::path::PathBuf,
+        ratio: Option<f32>,
+    ) -> std::io::Result<(usize, crate::layout::PaneId)> {
+        let (env, _) = self.custom_command_env();
+        let placement = OverlayPlacement::Beside {
+            ratio: crate::layout::valid_split_ratio(ratio.unwrap_or(0.5)),
+        };
+        let (ws_idx, new_pane) =
+            self.spawn_overlay_argv_command_at(argv, Some(cwd), env, Vec::new(), placement)?;
+        let pane_id = new_pane.pane_id;
+        self.install_new_pane(new_pane);
+        Ok((ws_idx, pane_id))
+    }
+
+    fn install_new_pane(&mut self, new_pane: crate::workspace::NewPane) {
+        let terminal_id = new_pane.terminal.id.clone();
+        self.terminal_runtimes
+            .insert(terminal_id.clone(), new_pane.runtime);
+        self.state
+            .remove_alias_shadowed_by_new_pane(new_pane.pane_id);
+        self.state.terminals.insert(terminal_id, new_pane.terminal);
     }
 
     fn spawn_pane_command(
@@ -445,13 +479,29 @@ impl App {
         extra_env: Vec<(String, String)>,
         temp_files: Vec<std::path::PathBuf>,
     ) -> std::io::Result<(usize, crate::workspace::NewPane)> {
+        self.spawn_overlay_argv_command_at(
+            argv,
+            cwd,
+            extra_env,
+            temp_files,
+            OverlayPlacement::Zoomed,
+        )
+    }
+
+    /// Splits `argv` off the focused pane. It closes when the program exits,
+    /// and the previous focus and zoom come back.
+    pub(crate) fn spawn_overlay_argv_command_at(
+        &mut self,
+        argv: &[String],
+        cwd: Option<std::path::PathBuf>,
+        extra_env: Vec<(String, String)>,
+        temp_files: Vec<std::path::PathBuf>,
+        placement: OverlayPlacement,
+    ) -> std::io::Result<(usize, crate::workspace::NewPane)> {
         let Some(ws_idx) = self.state.active else {
             return Err(std::io::Error::other("no active workspace"));
         };
         let previous_focus_target = self.state.current_pane_focus_target();
-        let (rows, cols) = self
-            .state
-            .new_pane_size(crate::ui::NewPanePlacement::ZoomedOverlay);
 
         let ws = self
             .state
@@ -470,6 +520,20 @@ impl App {
                 )
             })
         });
+        let (ratio, zoomed) = match placement {
+            OverlayPlacement::Zoomed => (None, true),
+            OverlayPlacement::Beside { ratio } => (Some(ratio), false),
+        };
+        let (rows, cols) = self.state.new_pane_size(if zoomed {
+            crate::ui::NewPanePlacement::ZoomedOverlay
+        } else {
+            crate::ui::NewPanePlacement::Split {
+                ws_idx,
+                target: previous_focus,
+                direction: Direction::Horizontal,
+                ratio: ratio.unwrap_or(0.5),
+            }
+        });
 
         let host_terminal_appearance = self.pane_host_terminal_appearance();
         let (tab_idx, new_pane, workspace_id) = {
@@ -479,28 +543,46 @@ impl App {
                 .get_mut(ws_idx)
                 .ok_or_else(|| std::io::Error::other("active workspace disappeared"))?;
             let previous_zoomed = ws.active_tab().map(|tab| tab.zoomed).unwrap_or(false);
-            let result = ws.split_pane_argv_command(
-                previous_focus,
-                Direction::Horizontal,
-                rows,
-                cols,
-                cwd,
-                argv,
-                extra_env,
-                self.state.pane_scrollback_limit_bytes,
-                self.state.host_terminal_theme,
-                host_terminal_appearance,
-                true,
-            );
+            let result = match ratio {
+                Some(ratio) => ws.split_pane_argv_command_with_ratio(
+                    previous_focus,
+                    Direction::Horizontal,
+                    ratio,
+                    rows,
+                    cols,
+                    cwd,
+                    argv,
+                    extra_env,
+                    self.state.pane_scrollback_limit_bytes,
+                    self.state.host_terminal_theme,
+                    host_terminal_appearance,
+                    true,
+                ),
+                None => ws.split_pane_argv_command(
+                    previous_focus,
+                    Direction::Horizontal,
+                    rows,
+                    cols,
+                    cwd,
+                    argv,
+                    extra_env,
+                    self.state.pane_scrollback_limit_bytes,
+                    self.state.host_terminal_theme,
+                    host_terminal_appearance,
+                    true,
+                ),
+            };
             let (tab_idx, new_pane) = match result {
                 Some(Ok(result)) => result,
                 Some(Err(err)) => return Err(err),
                 None => return Err(std::io::Error::other("focused pane disappeared")),
             };
+            // A pane beside the focused one must be visible, so it unzooms
+            // the tab; the exit restores the previous zoom.
             ws.tabs
                 .get_mut(tab_idx)
                 .ok_or_else(|| std::io::Error::other("plugin overlay tab disappeared"))?
-                .zoomed = true;
+                .zoomed = zoomed;
             self.overlay_panes.insert(
                 new_pane.pane_id,
                 super::OverlayPaneState {

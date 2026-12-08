@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 
-use super::file_viewer::FileViewer;
+use super::file_viewer::{is_text_file, FileViewer};
 use super::files_panel::{
     mention_agents, relative_path, resolve_root, root_key, FileRowKind, FilesDrag, FilesFocus,
     FilesRoot, FILES_MAX_WIDTH, FILES_MIN_WIDTH,
@@ -12,6 +12,8 @@ use super::files_panel::{
 use super::*;
 
 const VIEWER_WHEEL_LINES: isize = 3;
+const NO_EDITOR_NOTICE: &str = "No editor found: set $EDITOR or install micro";
+const BINARY_EDIT_NOTICE: &str = "Binary file: not opened in an editor";
 /// Columns one resize key moves the panel edge.
 const FILES_KEY_RESIZE_STEP: i16 = 2;
 
@@ -80,7 +82,9 @@ impl ClientShellState {
         if let Some(snapshot) = self.snapshot.as_deref() {
             self.files.note_focused_pane(snapshot);
         }
-        if !self.files.open {
+        self.sync_file_edit();
+        // The editor pane is focused while it runs; keep the tree where it was.
+        if !self.files.open || self.files.edit.is_some() {
             return;
         }
         let key = self
@@ -123,7 +127,120 @@ impl ClientShellState {
             .refresh(root.as_deref(), std::time::Instant::now());
     }
 
+    /// Opens the viewed file in an editor pane split beside the focused pane.
+    fn edit_viewed_file(&mut self, outcome: &mut ClientShellInput) {
+        if self.files.edit.is_some() {
+            return;
+        }
+        let Some(viewer) = self.files.viewer.as_mut() else {
+            return;
+        };
+        // An unreadable file still opens: the editor reports or creates it.
+        if is_text_file(&viewer.path).is_ok_and(|text| !text) {
+            viewer.status = Some(BINARY_EDIT_NOTICE.into());
+            return;
+        }
+        let Some(editor) = (self.files.editor)() else {
+            viewer.status = Some(NO_EDITOR_NOTICE.into());
+            return;
+        };
+        let path = std::path::absolute(&viewer.path).unwrap_or_else(|_| viewer.path.clone());
+        let Some(pane_id) = self
+            .snapshot
+            .as_deref()
+            .and_then(|snapshot| snapshot.focused_pane_id.clone())
+        else {
+            return;
+        };
+        let method =
+            crate::api::schema::Method::PaneEditFile(crate::api::schema::PaneEditFileParams {
+                pane_id,
+                editor,
+                path: path.display().to_string(),
+                ratio: self.editor_split_ratio(),
+            });
+        if self.push_endpoint_method_with_kind(method, PendingEndpointKind::FileEdit, outcome) {
+            self.files.edit = Some(Default::default());
+        }
+    }
+
+    /// Share of the focused pane's width that leaves the editor about the
+    /// viewer's width once the viewer is hidden. `None` when unknown.
+    pub(super) fn editor_split_ratio(&self) -> Option<f32> {
+        let viewer = self.files.hits.viewer.width;
+        let pane = self
+            .pane_surface
+            .as_ref()?
+            .panes
+            .iter()
+            .find(|pane| pane.focused)?
+            .rect
+            .width;
+        if viewer == 0 || pane == 0 {
+            return None;
+        }
+        Some(f32::from(pane) / f32::from(pane + viewer))
+    }
+
+    /// Records the editor pane from the endpoint's answer; a failed request
+    /// ends the session with the viewer untouched.
+    pub(super) fn complete_file_edit_request(
+        &mut self,
+        result: &Result<crate::api::schema::ResponseResult, ClientShellEndpointError>,
+    ) {
+        match result {
+            Ok(crate::api::schema::ResponseResult::PaneInfo { pane }) => {
+                if let Some(edit) = self.files.edit.as_mut() {
+                    edit.pane_id = Some(pane.pane_id.clone());
+                }
+            }
+            _ => self.files.edit = None,
+        }
+    }
+
+    /// Hides the viewer while the editor pane is on screen and brings it back,
+    /// reloaded from disk, once the pane is gone.
+    fn sync_file_edit(&mut self) {
+        let Some(pane_id) = self
+            .files
+            .edit
+            .as_ref()
+            .and_then(|edit| edit.pane_id.as_deref())
+        else {
+            return;
+        };
+        let present = self
+            .snapshot
+            .as_deref()
+            .is_some_and(|snapshot| snapshot.panes.iter().any(|pane| pane.pane_id == pane_id));
+        if present {
+            if let Some(viewer) = self.files.viewer.take() {
+                if let Some(edit) = self.files.edit.as_mut() {
+                    edit.stashed = Some(viewer);
+                }
+                if self.files.focus == Some(FilesFocus::Viewer) {
+                    self.files.focus = None;
+                }
+                self.invalidate_pane_surface();
+            }
+            return;
+        }
+        let Some(edit) = self.files.edit.take() else {
+            return;
+        };
+        if let Some(mut viewer) = edit.stashed {
+            viewer.reload();
+            self.files.viewer = Some(viewer);
+            self.files.focus = Some(FilesFocus::Viewer);
+            self.invalidate_pane_surface();
+        } else if let Some(viewer) = self.files.viewer.as_mut() {
+            // The editor exited before a snapshot showed it.
+            viewer.reload();
+        }
+    }
+
     fn open_file_viewer(&mut self, path: &Path, outcome: &mut ClientShellInput) {
+        self.files.edit = None;
         let was_open = self.files.viewer.is_some();
         self.files.viewer = Some(FileViewer::load(path));
         self.files.focus = Some(FilesFocus::Viewer);
@@ -347,6 +464,13 @@ impl ClientShellState {
         modifiers: KeyModifiers,
         outcome: &mut ClientShellInput,
     ) {
+        if let Some(viewer) = self.files.viewer.as_mut() {
+            viewer.status = None;
+        }
+        if code == KeyCode::Char('e') && modifiers.is_empty() {
+            self.edit_viewed_file(outcome);
+            return;
+        }
         if code == KeyCode::Esc || (code == KeyCode::Char('q') && modifiers.is_empty()) {
             let has_selection = self
                 .files

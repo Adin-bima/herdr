@@ -1,5 +1,6 @@
 //! Read-only file viewer: one file loaded on open, whole-line selection, and
-//! the mention fragment for the selected lines. Nothing here writes files.
+//! the mention fragment for the selected lines. Nothing here writes files;
+//! editing hands the file to an external terminal editor.
 
 use std::path::{Path, PathBuf};
 
@@ -32,22 +33,23 @@ pub(super) struct FileViewer {
     pub(super) anchor: Option<usize>,
     /// Body rows at the last render, for paging and keeping the cursor visible.
     pub(super) view_rows: usize,
+    /// One-line notice shown in the header until the next viewer key.
+    pub(super) status: Option<String>,
 }
 
 impl FileViewer {
     pub(super) fn load(path: &Path) -> Self {
-        let content = match std::fs::metadata(path) {
-            Err(error) => ViewerContent::Notice(format!("cannot read file: {}", error.kind())),
-            Ok(meta) if meta.len() > VIEWER_MAX_BYTES => ViewerContent::Notice(format!(
-                "file is larger than {} MB; open it with the default app",
-                VIEWER_MAX_BYTES / (1024 * 1024)
-            )),
-            Ok(_) => match std::fs::read(path) {
-                Ok(bytes) => content_from_bytes(&bytes),
-                Err(error) => ViewerContent::Notice(format!("cannot read file: {}", error.kind())),
-            },
-        };
-        Self::with_content(path.to_path_buf(), content)
+        Self::with_content(path.to_path_buf(), read_content(path))
+    }
+
+    /// Reads the file again. Scroll and cursor stay where they were as far as
+    /// the new content allows; the selection is dropped.
+    pub(super) fn reload(&mut self) {
+        self.content = read_content(&self.path);
+        self.anchor = None;
+        self.status = None;
+        self.cursor = self.cursor.min(self.line_count().saturating_sub(1));
+        self.scroll = self.scroll.min(self.max_scroll());
     }
 
     pub(super) fn with_content(path: PathBuf, content: ViewerContent) -> Self {
@@ -58,6 +60,7 @@ impl FileViewer {
             cursor: 0,
             anchor: None,
             view_rows: 1,
+            status: None,
         }
     }
 
@@ -130,6 +133,70 @@ impl FileViewer {
             self.scroll = self.cursor + 1 - rows;
         }
     }
+}
+
+fn read_content(path: &Path) -> ViewerContent {
+    match std::fs::metadata(path) {
+        Err(error) => ViewerContent::Notice(format!("cannot read file: {}", error.kind())),
+        Ok(meta) if meta.len() > VIEWER_MAX_BYTES => ViewerContent::Notice(format!(
+            "file is larger than {} MB; open it with the default app",
+            VIEWER_MAX_BYTES / (1024 * 1024)
+        )),
+        Ok(_) => match std::fs::read(path) {
+            Ok(bytes) => content_from_bytes(&bytes),
+            Err(error) => ViewerContent::Notice(format!("cannot read file: {}", error.kind())),
+        },
+    }
+}
+
+/// Editor command for `$VISUAL`, else `$EDITOR`, else `micro`, else `nano`:
+/// the first whose program `find` resolves. The program is replaced by its
+/// resolved path; arguments in the variable are kept.
+pub(super) fn resolve_editor(
+    visual: Option<&str>,
+    editor: Option<&str>,
+    find: impl Fn(&str) -> Option<PathBuf>,
+) -> Option<Vec<String>> {
+    [visual, editor, Some("micro"), Some("nano")]
+        .into_iter()
+        .flatten()
+        .find_map(|candidate| {
+            let mut words = candidate.split_whitespace();
+            let program = find(words.next()?)?;
+            Some(
+                std::iter::once(program.display().to_string())
+                    .chain(words.map(str::to_owned))
+                    .collect(),
+            )
+        })
+}
+
+/// A program path as given when it has a slash, otherwise the first match on `PATH`.
+pub(super) fn find_on_path(program: &str) -> Option<PathBuf> {
+    if program.contains(std::path::is_separator) {
+        let path = PathBuf::from(program);
+        return path.is_file().then_some(path);
+    }
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|dir| dir.join(program))
+        .find(|path| path.is_file())
+}
+
+/// The editor from this process's environment.
+pub(super) fn default_editor() -> Option<Vec<String>> {
+    let visual = std::env::var("VISUAL").ok();
+    let editor = std::env::var("EDITOR").ok();
+    resolve_editor(visual.as_deref(), editor.as_deref(), find_on_path)
+}
+
+/// Whether the start of the file has no NUL byte.
+pub(super) fn is_text_file(path: &Path) -> std::io::Result<bool> {
+    use std::io::Read;
+    let mut head = Vec::with_capacity(BINARY_SNIFF_BYTES);
+    std::fs::File::open(path)?
+        .take(BINARY_SNIFF_BYTES as u64)
+        .read_to_end(&mut head)?;
+    Ok(!head.contains(&0))
 }
 
 pub(super) fn lines_fragment(selection: Option<(usize, usize)>) -> String {
@@ -242,6 +309,17 @@ pub(super) fn render_viewer(
         &header,
         title_style,
     );
+    if let Some(status) = viewer.status.as_deref() {
+        let used = display_width(&header).saturating_add(1);
+        put_text(
+            buffer,
+            inner.x.saturating_add(used),
+            inner.y,
+            inner.width.saturating_sub(close.width).saturating_sub(used),
+            &format!("· {status}"),
+            Style::default().fg(palette.overlay0).bg(palette.panel_bg),
+        );
+    }
     put_text(
         buffer,
         close.x,

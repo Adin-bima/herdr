@@ -903,3 +903,457 @@ fn resize_mode_moves_the_files_edge_when_the_panel_has_focus() {
     assert_eq!(saved_files_width(&tree), Some(start + 2));
     assert_eq!(state.files.focus, Some(FilesFocus::Tree));
 }
+
+#[test]
+fn editor_resolution_order_and_args() {
+    use super::super::file_viewer::resolve_editor;
+    let all = |program: &str| Some(PathBuf::from(format!("/bin/{program}")));
+    let only = |known: &'static [&'static str]| {
+        move |program: &str| {
+            known
+                .contains(&program)
+                .then(|| PathBuf::from(format!("/bin/{program}")))
+        }
+    };
+    assert_eq!(
+        resolve_editor(Some("hx"), Some("vim"), all),
+        Some(vec!["/bin/hx".to_owned()])
+    );
+    assert_eq!(
+        resolve_editor(Some("hx"), Some("vim"), only(&["vim", "micro"])),
+        Some(vec!["/bin/vim".to_owned()])
+    );
+    assert_eq!(
+        resolve_editor(Some("  "), None, all),
+        Some(vec!["/bin/micro".to_owned()])
+    );
+    assert_eq!(
+        resolve_editor(None, None, only(&["nano"])),
+        Some(vec!["/bin/nano".to_owned()])
+    );
+    assert_eq!(resolve_editor(None, Some("vim"), only(&[])), None);
+    assert_eq!(
+        resolve_editor(None, Some("code --wait"), all),
+        Some(vec!["/bin/code".to_owned(), "--wait".to_owned()])
+    );
+}
+
+#[test]
+fn is_text_file_detects_binary() {
+    use super::super::file_viewer::is_text_file;
+    let tree = TempTree::new();
+    let text = tree.file("a.txt", "hello\n");
+    let binary = tree.0.join("b.bin");
+    std::fs::write(&binary, b"ab\0cd").expect("binary");
+    assert!(is_text_file(&text).expect("text"));
+    assert!(!is_text_file(&binary).expect("binary"));
+}
+
+fn numbered(count: usize) -> String {
+    (1..=count)
+        .map(|line| format!("line {line}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn reload_keeps_scroll_and_picks_up_new_content() {
+    let tree = TempTree::new();
+    let path = tree.file("a.txt", &numbered(50));
+    let mut viewer = super::super::file_viewer::FileViewer::load(&path);
+    viewer.view_rows = 10;
+    viewer.move_cursor(20, false);
+    let scroll = viewer.scroll;
+    assert!(scroll > 0);
+    std::fs::write(&path, format!("new first\n{}", numbered(60))).expect("rewrite");
+    viewer.reload();
+    assert_eq!(viewer.line_count(), 61);
+    assert_eq!(viewer.scroll, scroll);
+    assert_eq!(viewer.cursor, 20);
+    assert!(matches!(&viewer.content, ViewerContent::Lines(lines) if lines[0] == "new first"));
+}
+
+#[test]
+fn reload_clamps_scroll_and_drops_selection() {
+    let tree = TempTree::new();
+    let path = tree.file("a.txt", &numbered(50));
+    let mut viewer = super::super::file_viewer::FileViewer::load(&path);
+    viewer.view_rows = 10;
+    viewer.move_cursor(45, false);
+    viewer.move_cursor(2, true);
+    viewer.status = Some("old".into());
+    std::fs::write(&path, numbered(5)).expect("rewrite");
+    viewer.reload();
+    assert_eq!(viewer.line_count(), 5);
+    assert_eq!(viewer.cursor, 4);
+    assert_eq!(viewer.scroll, 0);
+    assert_eq!(viewer.selection(), None);
+    assert_eq!(viewer.status, None);
+}
+
+fn stub_editor() -> Option<Vec<String>> {
+    Some(vec!["/bin/micro".to_owned()])
+}
+
+fn no_editor() -> Option<Vec<String>> {
+    None
+}
+
+/// Presses `e` in the viewer and returns the edit request id and params.
+fn press_edit(state: &mut ClientShellState) -> (String, crate::api::schema::PaneEditFileParams) {
+    state.files.editor = stub_editor;
+    let outcome = state.handle_raw_events(vec![key(KeyCode::Char('e'), KeyModifiers::NONE)]);
+    outcome
+        .actions
+        .iter()
+        .find_map(|action| match action {
+            ClientShellAction::Endpoint { request, .. } => match &request.method {
+                crate::api::schema::Method::PaneEditFile(params) => {
+                    Some((request.id.clone(), params.clone()))
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("edit request")
+}
+
+fn editor_pane_result(pane_id: &str) -> crate::api::schema::ResponseResult {
+    let crate::api::schema::ResponseResult::PaneInfo { mut pane } = pane_scroll_result(0, 0, 0)
+    else {
+        unreachable!()
+    };
+    pane.pane_id = pane_id.into();
+    crate::api::schema::ResponseResult::PaneInfo { pane }
+}
+
+/// Publishes the next snapshot revision, with or without the editor pane.
+fn publish_editor_pane(state: &mut ClientShellState, editor_cwd: Option<&Path>) {
+    let mut next = state.snapshot.as_deref().expect("snapshot").clone();
+    next.revision += 1;
+    next.panes.retain(|pane| pane.pane_id != "pane_7");
+    if let Some(cwd) = editor_cwd {
+        let mut pane = next.panes[0].clone();
+        pane.pane_id = "pane_7".into();
+        pane.cwd = Some(cwd.display().to_string());
+        pane.foreground_cwd = Some(cwd.display().to_string());
+        next.panes.push(pane);
+        next.focused_pane_id = Some("pane_7".into());
+    } else {
+        next.focused_pane_id = Some("pane_1".into());
+    }
+    state.set_snapshot(Box::new(next));
+}
+
+/// Runs a whole editor session whose editor writes `content` before exiting.
+fn edit_cycle(state: &mut ClientShellState, tree: &TempTree, content: &str) {
+    let (request_id, _) = press_edit(state);
+    state.handle_endpoint_result("boot-1", &request_id, Ok(editor_pane_result("pane_7")));
+    publish_editor_pane(state, Some(&tree.0.join("src")));
+    std::fs::write(tree.0.join("src/main.rs"), content).expect("editor writes");
+    publish_editor_pane(state, None);
+    state.set_pane_surface(surface());
+    state.compose(160, 40).expect("frame");
+}
+
+#[test]
+fn e_opens_the_file_in_the_resolved_editor() {
+    let tree = TempTree::new();
+    let mut state = viewer_state(&tree);
+    let (_, params) = press_edit(&mut state);
+    assert_eq!(params.pane_id, "pane_1");
+    assert_eq!(params.editor, ["/bin/micro"]);
+    assert_eq!(
+        params.path,
+        tree.0.join("src/main.rs").display().to_string()
+    );
+    assert!(state.files.edit.is_some());
+    // Pressing `e` again while the request is pending sends nothing.
+    let again = state.handle_raw_events(vec![key(KeyCode::Char('e'), KeyModifiers::NONE)]);
+    assert!(again.actions.is_empty());
+    // The editor takes the viewer's place once its pane is on screen.
+    let (request_id, _) = state
+        .pending_requests
+        .iter()
+        .find(|(_, pending)| pending.method_name == "pane.edit_file")
+        .map(|(id, pending)| (id.clone(), pending.method_name.clone()))
+        .expect("pending edit");
+    state.handle_endpoint_result("boot-1", &request_id, Ok(editor_pane_result("pane_7")));
+    assert!(state.files.viewer.is_some());
+    publish_editor_pane(&mut state, Some(&tree.0.join("src")));
+    assert!(state.files.viewer.is_none());
+    assert!(state.layout(160, 40).file_viewer.is_empty());
+}
+
+#[test]
+fn e_without_an_editor_shows_a_notice() {
+    let tree = TempTree::new();
+    let mut state = viewer_state(&tree);
+    state.files.editor = no_editor;
+    let outcome = state.handle_raw_events(vec![key(KeyCode::Char('e'), KeyModifiers::NONE)]);
+    assert!(outcome.actions.is_empty());
+    let viewer = state.files.viewer.as_ref().expect("viewer stays");
+    assert_eq!(
+        viewer.status.as_deref(),
+        Some("No editor found: set $EDITOR or install micro")
+    );
+    state.handle_raw_events(vec![key(KeyCode::Down, KeyModifiers::NONE)]);
+    assert_eq!(state.files.viewer.as_ref().expect("viewer").status, None);
+}
+
+#[test]
+fn e_on_a_binary_file_shows_a_notice() {
+    let tree = TempTree::new();
+    let mut state = viewer_state(&tree);
+    std::fs::write(tree.0.join("src/main.rs"), b"ab\0cd").expect("binary");
+    state.files.editor = stub_editor;
+    let outcome = state.handle_raw_events(vec![key(KeyCode::Char('e'), KeyModifiers::NONE)]);
+    assert!(outcome.actions.is_empty());
+    assert_eq!(
+        state
+            .files
+            .viewer
+            .as_ref()
+            .expect("viewer")
+            .status
+            .as_deref(),
+        Some("Binary file: not opened in an editor")
+    );
+}
+
+#[test]
+fn editor_exit_restores_the_reloaded_viewer() {
+    let tree = TempTree::new();
+    let mut state = viewer_state(&tree);
+    tree.file("src/main.rs", &numbered(100));
+    state.files.viewer.as_mut().expect("viewer").reload();
+    state.handle_raw_events(vec![key(KeyCode::Char('G'), KeyModifiers::NONE)]);
+    let scroll = state.files.viewer.as_ref().expect("viewer").scroll;
+    assert!(scroll > 0);
+    edit_cycle(&mut state, &tree, &format!("edited\n{}", numbered(120)));
+    assert!(state.files.edit.is_none());
+    let viewer = state.files.viewer.as_ref().expect("viewer back");
+    assert_eq!(viewer.line_count(), 121);
+    assert_eq!(viewer.scroll, scroll);
+    assert_eq!(viewer.cursor, 99);
+    assert!(matches!(&viewer.content, ViewerContent::Lines(lines) if lines[0] == "edited"));
+    assert_eq!(state.files.focus, Some(FilesFocus::Viewer));
+    assert!(!state.layout(160, 40).file_viewer.is_empty());
+}
+
+#[test]
+fn selection_and_mention_after_editor_reload() {
+    let tree = TempTree::new();
+    let mut state = viewer_state(&tree);
+    edit_cycle(&mut state, &tree, &numbered(40));
+    state.handle_raw_events(vec![key(KeyCode::Char('G'), KeyModifiers::NONE)]);
+    for _ in 0..5 {
+        state.handle_raw_events(vec![key(KeyCode::Up, KeyModifiers::NONE)]);
+    }
+    state.handle_raw_events(vec![key(KeyCode::Down, KeyModifiers::SHIFT)]);
+    let viewer = state.files.viewer.as_ref().expect("viewer");
+    assert_eq!(viewer.selection(), Some((34, 35)));
+    assert_eq!(viewer.mention_fragment(), "#L35-36");
+
+    state.handle_raw_events(vec![key(KeyCode::Char('m'), KeyModifiers::NONE)]);
+    let mut outcome = ClientShellInput::default();
+    state.activate_context_menu_item(0, &mut outcome);
+    let mut outcome = ClientShellInput::default();
+    state.activate_context_menu_item(0, &mut outcome);
+    let pasted = outcome
+        .requests
+        .iter()
+        .find_map(|request| match request {
+            ClientMessage::ClientShellPaneInput { events, .. } => Some(events.clone()),
+            _ => None,
+        })
+        .expect("paste request");
+    assert_eq!(
+        pasted,
+        [ClientPaneInputEvent::Paste("@src/main.rs#L35-36".into())]
+    );
+}
+
+#[test]
+fn edit_error_response_restores_viewer() {
+    let tree = TempTree::new();
+    let mut state = viewer_state(&tree);
+    let (request_id, _) = press_edit(&mut state);
+    state.handle_endpoint_result(
+        "boot-1",
+        &request_id,
+        Err(ClientShellEndpointError {
+            code: Some("edit_file_failed".into()),
+            message: "spawn failed".into(),
+        }),
+    );
+    assert!(state.files.edit.is_none());
+    assert!(state.files.viewer.is_some());
+    assert_eq!(state.files.focus, Some(FilesFocus::Viewer));
+}
+
+#[test]
+fn root_does_not_follow_the_editor_pane() {
+    let tree = TempTree::new();
+    let elsewhere = TempTree::new();
+    let mut state = viewer_state(&tree);
+    let root = state.files.root_path().map(Path::to_path_buf);
+    let (request_id, _) = press_edit(&mut state);
+    state.handle_endpoint_result("boot-1", &request_id, Ok(editor_pane_result("pane_7")));
+    publish_editor_pane(&mut state, Some(&elsewhere.0));
+    assert_eq!(state.files.root_path().map(Path::to_path_buf), root);
+    publish_editor_pane(&mut state, None);
+    assert_eq!(state.files.root_path().map(Path::to_path_buf), root);
+}
+
+/// A pane surface with the focused pane and the editor split right of it.
+fn editor_split_surface() -> PaneSurfaceFrame {
+    let mut frame = surface();
+    let mut editor = frame.panes[0].clone();
+    frame.panes[0].focused = false;
+    frame.panes[0].rect.width = 2;
+    editor.pane_id = "pane_7".into();
+    editor.rect.x = 3;
+    editor.rect.width = 1;
+    frame.panes.push(editor);
+    frame.splits.push(PaneSurfaceSplit {
+        direction: PaneSurfaceSplitDirection::Horizontal,
+        pos: 2,
+        area: SurfaceRect {
+            x: 0,
+            y: 0,
+            width: 4,
+            height: 2,
+        },
+        hit_rect: SurfaceRect {
+            x: 2,
+            y: 0,
+            width: 1,
+            height: 2,
+        },
+        path: Vec::new(),
+    });
+    frame
+}
+
+/// Opens the editor and puts its pane on screen beside the focused pane.
+fn editing_state(tree: &TempTree) -> ClientShellState {
+    let mut state = viewer_state(tree);
+    let (request_id, _) = press_edit(&mut state);
+    state.handle_endpoint_result("boot-1", &request_id, Ok(editor_pane_result("pane_7")));
+    publish_editor_pane(&mut state, Some(&tree.0.join("src")));
+    let mut frame = editor_split_surface();
+    frame.projection_revision = state.snapshot.as_deref().expect("snapshot").revision;
+    state.set_pane_surface(frame);
+    state.compose(160, 40).expect("frame");
+    assert_eq!(state.hits.pane_splits.len(), 1, "editor border is a split");
+    state
+}
+
+#[test]
+fn edit_request_sizes_the_editor_split_to_the_viewer_width() {
+    let tree = TempTree::new();
+    let mut state = viewer_state(&tree);
+    let viewer = state.files.hits.viewer.width;
+    assert!(viewer > 0);
+    let (_, params) = press_edit(&mut state);
+    // The focused pane keeps its 4 columns; the editor gets the viewer's.
+    let expected = 4.0 / f32::from(4 + viewer);
+    let ratio = params.ratio.expect("ratio");
+    assert!(
+        (ratio - expected).abs() < f32::EPSILON,
+        "{ratio} != {expected}"
+    );
+}
+
+#[test]
+fn edit_request_leaves_the_ratio_to_the_endpoint_without_a_surface() {
+    let tree = TempTree::new();
+    let mut state = viewer_state(&tree);
+    state.pane_surface = None;
+    let (_, params) = press_edit(&mut state);
+    assert_eq!(params.ratio, None);
+}
+
+#[test]
+fn resize_mode_resizes_the_editor_pane() {
+    let tree = TempTree::new();
+    let mut state = editing_state(&tree);
+    assert!(state.files.viewer.is_none());
+    let width = state.files.width;
+    state.handle_input_bytes(&[0x02]);
+    state.handle_input_bytes(b"r");
+    assert_eq!(state.mode, ClientShellMode::Resize);
+    for (key, direction) in [
+        (&b"h"[..], crate::api::schema::PaneDirection::Left),
+        (&b"l"[..], crate::api::schema::PaneDirection::Right),
+    ] {
+        let resize = state.handle_input_bytes(key);
+        let [ClientShellAction::Endpoint { request, .. }] = &resize.actions[..] else {
+            panic!("editor resize should use the endpoint API");
+        };
+        assert!(matches!(
+            &request.method,
+            crate::api::schema::Method::PaneResize(params)
+                if params.pane_id.as_deref() == Some("pane_7") && params.direction == direction
+        ));
+    }
+    assert_eq!(state.files.width, width, "the files edge stays put");
+    state.handle_input_bytes(b"\r");
+    assert_eq!(state.mode, ClientShellMode::Terminal);
+}
+
+#[test]
+fn dragging_the_editor_border_sets_the_split_ratio() {
+    let tree = TempTree::new();
+    let mut state = editing_state(&tree);
+    let width = state.files.width;
+    let split = state.hits.pane_splits[0].clone();
+    let mouse = |kind, column| {
+        RawInputEvent::Mouse(MouseEvent {
+            kind,
+            column,
+            row: split.hit_rect.y,
+            modifiers: KeyModifiers::empty(),
+        })
+    };
+    state.handle_raw_events(vec![mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        split.hit_rect.x,
+    )]);
+    let drag = state.handle_raw_events(vec![mouse(
+        MouseEventKind::Drag(MouseButton::Left),
+        split.area.x + 1,
+    )]);
+    let [ClientShellAction::Endpoint { request, .. }] = &drag.actions[..] else {
+        panic!("editor border drag should use the endpoint API");
+    };
+    assert!(matches!(
+        &request.method,
+        crate::api::schema::Method::LayoutSetSplitRatio(params)
+            if params.path.is_empty() && params.ratio < 0.5
+    ));
+    state.handle_raw_events(vec![mouse(
+        MouseEventKind::Up(MouseButton::Left),
+        split.area.x + 1,
+    )]);
+    assert!(state.chrome_drag.is_none());
+    assert_eq!(state.files.width, width, "the files edge stays put");
+}
+
+#[test]
+fn editor_exit_after_resize_restores_the_viewer() {
+    let tree = TempTree::new();
+    let mut state = editing_state(&tree);
+    state.handle_input_bytes(&[0x02]);
+    state.handle_input_bytes(b"r");
+    state.handle_input_bytes(b"h");
+    state.handle_input_bytes(b"\r");
+    publish_editor_pane(&mut state, None);
+    state.set_pane_surface(surface());
+    state.compose(160, 40).expect("frame");
+    let viewer = state.files.viewer.as_ref().expect("viewer back");
+    assert_eq!(state.files.focus, Some(FilesFocus::Viewer));
+    assert_eq!(viewer.path, tree.0.join("src/main.rs"));
+    assert!(state.files.edit.is_none());
+}

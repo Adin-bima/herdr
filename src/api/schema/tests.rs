@@ -322,6 +322,23 @@ fn command_invoke_request_round_trips_without_command_text() {
 }
 
 #[test]
+fn pane_edit_file_request_round_trips() {
+    let request = Request {
+        id: "req_edit".into(),
+        method: Method::PaneEditFile(PaneEditFileParams {
+            pane_id: "w1:p1".into(),
+            editor: vec!["/usr/bin/micro".into()],
+            path: "/repo/my file.rs".into(),
+            ratio: None,
+        }),
+    };
+    let json = serde_json::to_value(&request).unwrap();
+    assert_eq!(json["method"], "pane.edit_file");
+    assert_eq!(json["params"]["path"], "/repo/my file.rs");
+    assert_eq!(serde_json::from_value::<Request>(json).unwrap(), request);
+}
+
+#[test]
 fn notification_show_request_parses() {
     let json = r#"{"id":"req_1","method":"notification.show","params":{"title":"build failed","body":"api workspace","position":"top-left","sound":"request"}}"#;
     let request: Request = serde_json::from_str(json).unwrap();
