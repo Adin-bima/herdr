@@ -10,6 +10,8 @@ mod retained_graphics_tests;
 mod surface_delta_tests;
 #[path = "surface_interest.rs"]
 mod surface_interest_tests;
+#[path = "tab_merge.rs"]
+mod tab_merge_tests;
 #[path = "surface_scroll.rs"]
 mod surface_scroll_tests;
 
