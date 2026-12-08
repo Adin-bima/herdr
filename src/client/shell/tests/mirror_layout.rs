@@ -308,3 +308,89 @@ fn mirrored_viewer_selection_and_mention_work() {
     };
     assert_eq!(menu.items()[0].label.to_string(), "Mention to agent ▸");
 }
+
+#[test]
+fn mirrored_sidebar_divider_drag_resizes() {
+    let mut state = files_open_state(true);
+    state.files.open = false;
+    state.compose(106, 30).expect("frame");
+    let divider = state.hits.sidebar_divider;
+    assert_eq!(divider.x, state.layout(106, 30).sidebar.x);
+    state.handle_raw_events(vec![
+        mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            divider.x,
+            divider.y + 2,
+        ),
+        mouse(
+            MouseEventKind::Drag(MouseButton::Left),
+            106 - 32,
+            divider.y + 2,
+        ),
+    ]);
+    assert_eq!(state.sidebar_width, 32);
+    state.set_pane_surface(surface());
+    state.compose(106, 30).expect("resized frame");
+    assert_eq!(state.hits.sidebar_divider.x, 106 - 32);
+    state.handle_raw_events(vec![mouse(
+        MouseEventKind::Up(MouseButton::Left),
+        106 - 32,
+        divider.y + 2,
+    )]);
+    assert!(state.chrome_drag.is_none());
+}
+
+#[test]
+fn mirrored_files_border_drag_resizes() {
+    let mut state = files_open_state(true);
+    state.compose(160, 40).expect("frame");
+    let start = state.files.width;
+    let border = state.files.hits.border;
+    assert_eq!(border.x, start - 1);
+    state.handle_raw_events(vec![
+        mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            border.x,
+            border.y + 3,
+        ),
+        mouse(
+            MouseEventKind::Drag(MouseButton::Left),
+            border.x + 8,
+            border.y + 3,
+        ),
+        mouse(
+            MouseEventKind::Up(MouseButton::Left),
+            border.x + 8,
+            border.y + 3,
+        ),
+    ]);
+    assert_eq!(state.files.width, start + 8);
+}
+
+#[test]
+fn mirrored_keyboard_resize_moves_the_right_edge() {
+    let mut state = files_open_state(true);
+    state.files.focus = Some(super::super::files_panel::FilesFocus::Tree);
+    state.compose(160, 40).expect("frame");
+    let start = state.files.width;
+    let shift =
+        |code| RawInputEvent::Key(crate::input::TerminalKey::new(code, KeyModifiers::SHIFT));
+    state.handle_raw_events(vec![shift(KeyCode::Right)]);
+    assert_eq!(state.files.width, start + 2);
+    state.handle_raw_events(vec![shift(KeyCode::Left), shift(KeyCode::Left)]);
+    assert_eq!(state.files.width, start - 2);
+    state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+        KeyCode::Char('>'),
+        KeyModifiers::SHIFT,
+    ))]);
+    assert_eq!(state.files.width, start);
+
+    assert!(state.handle_input_bytes(&[0x02]).actions.is_empty());
+    assert!(state.handle_input_bytes(b"r").actions.is_empty());
+    assert_eq!(state.mode, ClientShellMode::Resize);
+    state.handle_input_bytes(b"l");
+    assert_eq!(state.files.width, start + 2);
+    state.handle_input_bytes(b"h");
+    state.handle_input_bytes(b"h");
+    assert_eq!(state.files.width, start - 2);
+}

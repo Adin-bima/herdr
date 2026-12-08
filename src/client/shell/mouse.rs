@@ -11,7 +11,14 @@ impl ClientShellState {
             self.config.sidebar_max_width,
         )
         .unwrap_or((18, 36));
-        let width = column.saturating_add(1).clamp(min, max);
+        // Mirrored, the sidebar ends at the right screen edge and grows leftward.
+        let width = if self.mirrored {
+            let cols = self.last_composed_size.map_or(0, |(cols, _)| cols);
+            cols.saturating_sub(column)
+        } else {
+            column.saturating_add(1)
+        }
+        .clamp(min, max);
         if self.sidebar_width != width {
             self.sidebar_width = width;
             self.sidebar_width_manual = true;

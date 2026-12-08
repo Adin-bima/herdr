@@ -203,7 +203,7 @@ impl ClientShellState {
         let (code, modifiers) = crate::config::normalize_key_combo((key.code, key.modifiers));
         outcome.repaint = true;
         if self.files.focus != Some(FilesFocus::Search) {
-            if let Some(delta) = files_resize_key_delta(key, code, modifiers) {
+            if let Some(delta) = files_resize_key_delta(key, code, modifiers, self.mirrored) {
                 self.resize_files_panel_by(delta, outcome);
                 return;
             }
@@ -545,7 +545,7 @@ impl ClientShellState {
     }
 
     /// Resize mode while the files panel has focus: h/l and the arrows move
-    /// the panel's left edge; up/down do nothing. Returns true when consumed.
+    /// the panel's edge facing the panes; up/down do nothing. Returns true when consumed.
     pub(super) fn route_files_resize_mode_key(
         &mut self,
         key: &crate::input::TerminalKey,
@@ -554,13 +554,15 @@ impl ClientShellState {
         if !self.files_input_active() {
             return false;
         }
+        // The arrows move the edge facing the panes: left normally, right mirrored.
+        let leftward = if self.mirrored {
+            -FILES_KEY_RESIZE_STEP
+        } else {
+            FILES_KEY_RESIZE_STEP
+        };
         match key.code {
-            KeyCode::Char('h') | KeyCode::Left => {
-                self.resize_files_panel_by(FILES_KEY_RESIZE_STEP, outcome)
-            }
-            KeyCode::Char('l') | KeyCode::Right => {
-                self.resize_files_panel_by(-FILES_KEY_RESIZE_STEP, outcome)
-            }
+            KeyCode::Char('h') | KeyCode::Left => self.resize_files_panel_by(leftward, outcome),
+            KeyCode::Char('l') | KeyCode::Right => self.resize_files_panel_by(-leftward, outcome),
             _ => {}
         }
         true
@@ -584,13 +586,17 @@ impl ClientShellState {
     }
 
     fn set_files_width_from_column(&mut self, column: u16, outcome: &mut ClientShellInput) {
-        let right = self.files.hits.panel.right();
-        if right == 0 {
+        let panel = self.files.hits.panel;
+        if panel.right() == 0 {
             return;
         }
-        let width = right
-            .saturating_sub(column)
-            .clamp(FILES_MIN_WIDTH, FILES_MAX_WIDTH);
+        // Mirrored, the panel starts at the left edge and its border is on the right.
+        let width = if self.mirrored {
+            column.saturating_add(1).saturating_sub(panel.x)
+        } else {
+            panel.right().saturating_sub(column)
+        }
+        .clamp(FILES_MIN_WIDTH, FILES_MAX_WIDTH);
         if width != self.files.width {
             self.files.width = width;
             self.files.width_manual = true;
@@ -807,16 +813,23 @@ fn clamp_into(selected: usize, scroll: usize, rows: usize) -> usize {
 }
 
 /// `<` / `>` shrink and grow the panel; shift+left / shift+right move its
-/// left edge (left grows, right shrinks).
+/// inner edge: the left edge normally (left grows, right shrinks), the right
+/// edge when mirrored (right grows, left shrinks).
 fn files_resize_key_delta(
     key: &crate::input::TerminalKey,
     code: KeyCode,
     modifiers: KeyModifiers,
+    mirrored: bool,
 ) -> Option<i16> {
+    let leftward = if mirrored {
+        -FILES_KEY_RESIZE_STEP
+    } else {
+        FILES_KEY_RESIZE_STEP
+    };
     if modifiers == KeyModifiers::SHIFT {
         match code {
-            KeyCode::Left => return Some(FILES_KEY_RESIZE_STEP),
-            KeyCode::Right => return Some(-FILES_KEY_RESIZE_STEP),
+            KeyCode::Left => return Some(leftward),
+            KeyCode::Right => return Some(-leftward),
             _ => {}
         }
     }
