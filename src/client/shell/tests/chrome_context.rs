@@ -737,48 +737,6 @@ fn orchestrator_mode_renders_tree_and_toggle_collapses_parent() {
         .any(|x| buffer[(x, parent.rect.y)].fg == state.config.palette.red));
 }
 
-#[test]
-fn tree_mode_ignores_workspace_drag_reorder() {
-    let mut projected = tree_snapshot();
-    projected.workspace_parents.clear();
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
-    state.space_list_mode = super::space_list::SpaceListMode::Tree;
-    state.set_snapshot(Box::new(projected));
-    state.set_pane_surface(surface());
-    state.compose(106, 24).expect("tree workspaces");
-    let first = state.hits.workspaces[0].rect;
-    let third = state.hits.workspaces[2].rect;
-    let mut actions = Vec::new();
-    for (kind, rect, row) in [
-        (MouseEventKind::Down(MouseButton::Left), first, first.y),
-        (
-            MouseEventKind::Drag(MouseButton::Left),
-            third,
-            third.bottom(),
-        ),
-        (MouseEventKind::Up(MouseButton::Left), third, third.bottom()),
-    ] {
-        let outcome =
-            state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
-                kind,
-                column: rect.x + 2,
-                row,
-                modifiers: KeyModifiers::empty(),
-            })]);
-        assert!(state.chrome_drag.is_none());
-        actions.extend(outcome.actions);
-    }
-    assert!(!actions.iter().any(|action| matches!(
-        action,
-        ClientShellAction::Endpoint { request, .. }
-            if matches!(
-                request.method,
-                crate::api::schema::Method::WorkspaceMove(_)
-                    | crate::api::schema::Method::WorkspaceMoveBlock(_)
-            )
-    )));
-}
-
 fn long_label_snapshot(count: usize) -> ClientShellSnapshot {
     let mut projected = snapshot();
     let template = projected.workspaces[0].clone();

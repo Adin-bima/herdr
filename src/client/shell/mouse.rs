@@ -515,7 +515,11 @@ impl ClientShellState {
         Some(last_index + 1)
     }
 
-    fn workspace_drop_target_at(&self, point: (u16, u16)) -> Option<(Option<String>, u16)> {
+    fn workspace_drop_target_at(
+        &self,
+        point: (u16, u16),
+        source_workspace_id: &str,
+    ) -> Option<(Option<String>, u16)> {
         if self.hits.workspace_body.height == 0
             || point.1 < self.hits.workspace_body.y.saturating_sub(1)
             || point.1 >= self.hits.new_workspace.y
@@ -526,6 +530,9 @@ impl ClientShellState {
             return None;
         }
         let snapshot = self.snapshot.as_deref()?;
+        if self.space_list_mode == super::space_list::SpaceListMode::Tree {
+            return self.tree_drop_target_at(snapshot, point, source_workspace_id);
+        }
         let mut slots = self
             .hits
             .workspaces
@@ -591,12 +598,117 @@ impl ClientShellState {
             .map(|(_, target)| target)
     }
 
+    /// Drop slots in tree mode: above each sibling of the dragged space and
+    /// below the last sibling's subtree, so a space only moves within its own
+    /// parent (roots only among roots).
+    fn tree_drop_target_at(
+        &self,
+        snapshot: &ClientShellSnapshot,
+        point: (u16, u16),
+        source_workspace_id: &str,
+    ) -> Option<(Option<String>, u16)> {
+        let siblings = super::space_list::tree_siblings(snapshot, source_workspace_id);
+        let hits = self
+            .hits
+            .workspaces
+            .iter()
+            .filter(|hit| hit.endpoint_id == self.active_endpoint_id)
+            .collect::<Vec<_>>();
+        let mut slots = siblings
+            .iter()
+            .filter_map(|sibling| {
+                let workspace_id = &snapshot.workspaces[*sibling].workspace_id;
+                hits.iter()
+                    .find(|hit| hit.workspace_id == *workspace_id)
+                    .map(|hit| (Some(workspace_id.clone()), hit.rect.y.saturating_sub(1)))
+            })
+            .collect::<Vec<_>>();
+        let last = *siblings.last()?;
+        let last_id = &snapshot.workspaces[last].workspace_id;
+        if let Some(position) = hits.iter().position(|hit| hit.workspace_id == *last_id) {
+            let subtree_end = hits[position + 1..]
+                .iter()
+                .take_while(|hit| {
+                    snapshot
+                        .workspaces
+                        .iter()
+                        .position(|workspace| workspace.workspace_id == hit.workspace_id)
+                        .is_some_and(|index| {
+                            super::space_list::tree_is_descendant(snapshot, index, last)
+                        })
+                })
+                .last()
+                .unwrap_or(&hits[position]);
+            let row = subtree_end.rect.bottom();
+            if row < self.hits.new_workspace.y {
+                slots.push((None, row));
+            }
+        }
+        slots
+            .into_iter()
+            .enumerate()
+            .min_by_key(|(index, (_, row))| (point.1.abs_diff(*row), *index))
+            .map(|(_, target)| target)
+    }
+
+    /// Moves a space among its tree siblings. `None` means after the last
+    /// sibling; it becomes "before the space that follows that sibling" so the
+    /// rest of the snapshot keeps its order.
+    fn tree_move_method(
+        snapshot: &ClientShellSnapshot,
+        source_workspace_id: &str,
+        before_workspace_id: Option<&str>,
+    ) -> Option<crate::api::schema::Method> {
+        let index_of = |workspace_id: &str| {
+            snapshot
+                .workspaces
+                .iter()
+                .position(|workspace| workspace.workspace_id == workspace_id)
+        };
+        let source = index_of(source_workspace_id)?;
+        let siblings = super::space_list::tree_siblings(snapshot, source_workspace_id);
+        let source_position = siblings.iter().position(|index| *index == source)?;
+        let before = match before_workspace_id {
+            Some(target) => {
+                let target_position = siblings
+                    .iter()
+                    .position(|index| Some(*index) == index_of(target))?;
+                if target_position == source_position || target_position == source_position + 1 {
+                    return None;
+                }
+                Some(target.to_owned())
+            }
+            None => {
+                if source_position + 1 == siblings.len() {
+                    return None;
+                }
+                let last = *siblings.last()?;
+                snapshot
+                    .workspaces
+                    .iter()
+                    .enumerate()
+                    .skip(last + 1)
+                    .find(|(index, _)| *index != source)
+                    .map(|(_, workspace)| workspace.workspace_id.clone())
+            }
+        };
+        Some(crate::api::schema::Method::WorkspaceMoveBlock(
+            crate::api::schema::WorkspaceMoveBlockParams {
+                workspace_ids: vec![source_workspace_id.to_owned()],
+                before_workspace_id: before,
+            },
+        ))
+    }
+
     fn workspace_move_method(
         &self,
         source_workspace_id: &str,
         before_workspace_id: Option<&str>,
     ) -> Option<crate::api::schema::Method> {
         let snapshot = self.snapshot.as_deref()?;
+        if self.space_list_mode == super::space_list::SpaceListMode::Tree {
+            return Self::tree_move_method(snapshot, source_workspace_id, before_workspace_id);
+        }
         let source = snapshot
             .workspaces
             .iter()
@@ -1211,8 +1323,12 @@ impl ClientShellState {
                     outcome.repaint = true;
                     return;
                 }
-                Some(ClientChromeDrag::Workspace { .. }) => {
-                    let target = self.workspace_drop_target_at(point);
+                Some(ClientChromeDrag::Workspace {
+                    source_workspace_id,
+                    ..
+                }) => {
+                    let source_workspace_id = source_workspace_id.clone();
+                    let target = self.workspace_drop_target_at(point, &source_workspace_id);
                     if let Some(ClientChromeDrag::Workspace {
                         target: current, ..
                     }) = self.chrome_drag.as_mut()
@@ -1231,10 +1347,20 @@ impl ClientShellState {
                     .max(mouse.row.abs_diff(press.start_row));
                 if delta >= 1 {
                     let source_workspace_id = press.workspace_id.clone();
-                    let draggable = self.space_list_mode == super::space_list::SpaceListMode::List
-                        && self.endpoint_workspace_is_draggable(press);
+                    // Tree mode can move any space, linked worktrees included,
+                    // but only among its siblings (see `tree_drop_target_at`).
+                    let draggable = match self.space_list_mode {
+                        super::space_list::SpaceListMode::List => {
+                            self.endpoint_workspace_is_draggable(press)
+                        }
+                        super::space_list::SpaceListMode::Tree => {
+                            press.endpoint_id == self.active_endpoint_id
+                        }
+                    };
                     if draggable {
-                        if let Some(target) = self.workspace_drop_target_at(point) {
+                        if let Some(target) =
+                            self.workspace_drop_target_at(point, &source_workspace_id)
+                        {
                             self.chrome_drag = Some(ClientChromeDrag::Workspace {
                                 source_workspace_id,
                                 target: Some(target),
