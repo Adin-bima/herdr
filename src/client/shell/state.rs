@@ -1355,7 +1355,7 @@ impl ClientShellState {
     }
 
     pub(super) fn layout(&self, cols: u16, rows: u16) -> ClientShellLayout {
-        super::files_panel::carve_files_columns(
+        let layout = super::files_panel::carve_files_columns(
             self.config.layout(
                 cols,
                 rows,
@@ -1366,7 +1366,12 @@ impl ClientShellState {
             ),
             self.files.open.then_some(self.files.width),
             self.files.viewer.is_some(),
-        )
+        );
+        if self.mirrored {
+            super::mirror::mirror_layout(layout, cols)
+        } else {
+            layout
+        }
     }
 
     /// Rows the mobile header needs for the focused space's label at `cols`.
