@@ -1034,6 +1034,12 @@
           ]
         },
         {
+          "key": "ui.mirrored",
+          "type": "boolean",
+          "default": "false",
+          "description": "Mirror the layout: the space sidebar moves to the right and the files panel with its viewer to the left. toggle_mirror flips it at runtime and remembers the choice per machine."
+        },
+        {
           "key": "ui.tab_bar_right",
           "type": "array",
           "default": "[]",

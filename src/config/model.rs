@@ -1010,6 +1010,8 @@ pub struct UiConfig {
     pub hide_tab_bar_when_single_tab: bool,
     /// Desktop tab row placement. Default: top.
     pub tab_bar_position: TabBarPositionConfig,
+    /// Put the space sidebar on the right and the files panel on the left. Default: false.
+    pub mirrored: bool,
     /// Ordered entries shown at the right edge of the desktop tab row. Empty by default.
     pub tab_bar_right: Vec<TabBarRightEntryConfig>,
     /// Text inserted between visible right-side tab bar entries. Default: one space.
@@ -1250,6 +1252,7 @@ impl Default for UiConfig {
             show_agent_labels_on_pane_borders: false,
             hide_tab_bar_when_single_tab: false,
             tab_bar_position: TabBarPositionConfig::Top,
+            mirrored: false,
             tab_bar_right: Vec::new(),
             tab_bar_right_separator: " ".into(),
             window_title: super::window_title::default_window_title(),
@@ -1568,6 +1571,7 @@ status_indicators = "symbols"
             TabBarPositionConfig::Top
         );
         assert!(default_config.ui.tab_bar_right.is_empty());
+        assert!(!default_config.ui.mirrored);
         assert_eq!(default_config.ui.tab_bar_right_separator, " ");
 
         let toml = r#"
@@ -1579,6 +1583,7 @@ pane_gaps = true
 show_agent_labels_on_pane_borders = true
 hide_tab_bar_when_single_tab = true
 tab_bar_position = "bottom"
+mirrored = true
 tab_bar_right = [
   { type = "zoom" },
   { type = "hostname" },
@@ -1596,6 +1601,7 @@ tab_bar_right_separator = " · "
         assert!(config.ui.show_agent_labels_on_pane_borders);
         assert!(config.ui.hide_tab_bar_when_single_tab);
         assert_eq!(config.ui.tab_bar_position, TabBarPositionConfig::Bottom);
+        assert!(config.ui.mirrored);
         assert_eq!(config.ui.tab_bar_right.len(), 5);
         assert!(matches!(
             config.ui.tab_bar_right[1],
