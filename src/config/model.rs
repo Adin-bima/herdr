@@ -415,6 +415,8 @@ pub struct KeysConfig {
     pub clear_pane: BindingConfig,
     /// Switch the space list between flat list and orchestrator tree. Default: unbound.
     pub toggle_space_tree: BindingConfig,
+    /// Swap the sides of the space sidebar and the files panel. Default: unbound.
+    pub toggle_mirror: BindingConfig,
     /// Search the space list. Default: unbound.
     pub search_spaces: BindingConfig,
     /// Show or hide the files panel. Default: "prefix+e".
@@ -561,6 +563,8 @@ pub(crate) struct KeysConfigOverlay {
     #[serde(skip_serializing_if = "Option::is_none")]
     toggle_space_tree: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    toggle_mirror: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     search_spaces: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     toggle_files: Option<BindingConfig>,
@@ -700,6 +704,7 @@ impl<'de> Deserialize<'de> for KeysConfig {
         apply_field!(edit_scrollback);
         apply_field!(clear_pane);
         apply_field!(toggle_space_tree);
+        apply_field!(toggle_mirror);
         apply_field!(search_spaces);
         apply_field!(toggle_files);
         apply_field!(switch_session);
@@ -809,6 +814,7 @@ impl KeysConfig {
         copy_effective_action_field!(edit_scrollback, keybinds.edit_scrollback);
         copy_effective_action_field!(clear_pane, keybinds.clear_pane);
         copy_effective_action_field!(toggle_space_tree, keybinds.toggle_space_tree);
+        copy_effective_action_field!(toggle_mirror, keybinds.toggle_mirror);
         copy_effective_action_field!(search_spaces, keybinds.search_spaces);
         copy_effective_action_field!(toggle_files, keybinds.toggle_files);
         copy_effective_action_field!(switch_session, keybinds.switch_session);
@@ -1187,6 +1193,7 @@ impl Default for KeysConfig {
             edit_scrollback: BindingConfig::one("prefix+shift+e"),
             clear_pane: BindingConfig::default(),
             toggle_space_tree: BindingConfig::default(),
+            toggle_mirror: BindingConfig::default(),
             search_spaces: BindingConfig::default(),
             toggle_files: BindingConfig::one("prefix+e"),
             switch_session: BindingConfig::default(),

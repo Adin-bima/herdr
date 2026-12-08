@@ -22,6 +22,9 @@ impl ClientShellState {
             crate::input::KeybindMatch::Action(crate::input::KeybindAction::ToggleSpaceTree) => {
                 self.toggle_space_list_mode(outcome);
             }
+            crate::input::KeybindMatch::Action(crate::input::KeybindAction::ToggleMirror) => {
+                self.toggle_mirror(outcome);
+            }
             crate::input::KeybindMatch::Action(crate::input::KeybindAction::SearchSpaces) => {
                 self.open_space_search(outcome);
             }

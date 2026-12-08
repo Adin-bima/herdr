@@ -382,6 +382,7 @@ pub struct Keybinds {
     pub edit_scrollback: ActionKeybinds,
     pub clear_pane: ActionKeybinds,
     pub toggle_space_tree: ActionKeybinds,
+    pub toggle_mirror: ActionKeybinds,
     pub search_spaces: ActionKeybinds,
     pub toggle_files: ActionKeybinds,
     pub switch_session: ActionKeybinds,
@@ -569,6 +570,7 @@ impl Config {
             edit_scrollback: empty_action!(),
             clear_pane: empty_action!(),
             toggle_space_tree: empty_action!(),
+            toggle_mirror: empty_action!(),
             search_spaces: empty_action!(),
             toggle_files: empty_action!(),
             switch_session: empty_action!(),
@@ -721,6 +723,7 @@ impl Config {
             apply_action!(keybinds.edit_scrollback, edit_scrollback, source);
             apply_action!(keybinds.clear_pane, clear_pane, source);
             apply_action!(keybinds.toggle_space_tree, toggle_space_tree, source);
+            apply_action!(keybinds.toggle_mirror, toggle_mirror, source);
             apply_action!(keybinds.search_spaces, search_spaces, source);
             apply_action!(keybinds.toggle_files, toggle_files, source);
             apply_action!(keybinds.switch_session, switch_session, source);

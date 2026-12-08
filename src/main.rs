@@ -176,6 +176,7 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # edit_scrollback = "prefix+shift+e"
 # clear_pane = ""                  # unbound; e.g. "prefix+ctrl+k"
 # toggle_space_tree = ""           # unbound; switch the space list between list and tree
+# toggle_mirror = ""               # unbound; swap the sidebar and files panel sides
 # search_spaces = ""               # unbound; search the space list
 # toggle_files = "prefix+e"        # show or hide the files panel
 # switch_session = ""              # unbound; open the local session switcher
