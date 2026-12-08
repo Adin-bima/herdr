@@ -34,6 +34,10 @@ impl ClientShellState {
             crate::input::KeybindMatch::Action(crate::input::KeybindAction::SwitchSession) => {
                 self.toggle_session_menu(outcome);
             }
+            crate::input::KeybindMatch::Action(crate::input::KeybindAction::MergeTab) => {
+                self.open_focused_tab_merge_picker();
+                outcome.repaint = true;
+            }
             crate::input::KeybindMatch::Action(action) => {
                 if self.workspace_preview_action_blocked()
                     && matches!(
@@ -550,10 +554,16 @@ impl ClientShellState {
                 self.pending_workspace_highlight = None;
             }
             let code = error.code.as_deref().unwrap_or("invalid_response");
-            if !matches!(
-                code,
-                "confirmation_required" | "stale_content" | "stale_target"
-            ) {
+            let reported_by_kind = matches!(
+                pending.kind,
+                PendingEndpointKind::TabMergeLayout(_) | PendingEndpointKind::TabMergeMove(_)
+            );
+            if !reported_by_kind
+                && !matches!(
+                    code,
+                    "confirmation_required" | "stale_content" | "stale_target"
+                )
+            {
                 let (kind, notice_code, title, body) = match code {
                     "endpoint_timeout" => (
                         ClientEndpointNoticeKind::Timeout,
@@ -849,6 +859,12 @@ impl ClientShellState {
                     Err(_) => true,
                 };
                 return (repaint, Vec::new());
+            }
+            kind @ (PendingEndpointKind::TabMergeLayout(_)
+            | PendingEndpointKind::TabMergeMove(_)) => {
+                let mut outcome = ClientShellInput::default();
+                let repaint = self.handle_tab_merge_result(kind, result, &mut outcome);
+                return (repaint || outcome.repaint, outcome.actions);
             }
             kind @ (PendingEndpointKind::IntegrationList
             | PendingEndpointKind::IntegrationInstall) => {

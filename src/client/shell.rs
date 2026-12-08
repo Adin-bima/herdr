@@ -44,6 +44,9 @@ mod space_list;
 mod space_search;
 mod state;
 mod surface_patch;
+mod tab_merge;
+#[cfg(test)]
+pub(crate) use tab_merge::tab_merge_steps;
 mod text_editor;
 mod word_selection;
 mod worktrees;

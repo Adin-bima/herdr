@@ -674,6 +674,12 @@
           "description": "Move the active tab one position toward the back. Unset by default."
         },
         {
+          "key": "keys.merge_tab",
+          "type": "keybinding",
+          "default": "unset",
+          "description": "Merge the active tab's panes into another tab of the same space. Opens a tab picker. Unset by default."
+        },
+        {
           "key": "keys.switch_tab",
           "type": "keybinding",
           "default": "\"prefix+1..9\"",

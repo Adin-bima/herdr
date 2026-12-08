@@ -55,11 +55,29 @@ impl ClientContextMenuOverlay {
                 ),
                 item("Copy space id", Action::CopySpaceId),
             ],
-            ClientContextMenuTarget::Tab { .. } => vec![
-                item("New tab", Action::NewTab),
-                item("Rename", Action::Rename),
-                item("Close", Action::Close),
-            ],
+            ClientContextMenuTarget::Tab {
+                merge_targets,
+                picking_merge: true,
+                ..
+            } => merge_targets
+                .iter()
+                .enumerate()
+                .map(|(index, (_, label))| ClientContextMenuItem {
+                    label: label.clone().into(),
+                    action: Action::MergeTarget(index),
+                })
+                .collect(),
+            ClientContextMenuTarget::Tab { merge_targets, .. } => {
+                let mut items = vec![
+                    item("New tab", Action::NewTab),
+                    item("Rename", Action::Rename),
+                    item("Close", Action::Close),
+                ];
+                if !merge_targets.is_empty() {
+                    items.push(item("Merge into tab ▸", Action::MergeIntoTab));
+                }
+                items
+            }
             ClientContextMenuTarget::Pane {
                 source_pane_id,
                 has_manual_label,
@@ -160,17 +178,32 @@ impl ClientShellState {
     }
 
     pub(super) fn open_tab_context_menu(&mut self, tab_id: String, x: u16, y: u16) {
-        let Some(tab) = self
-            .snapshot
-            .as_deref()
-            .and_then(|snapshot| snapshot.tabs.iter().find(|tab| tab.tab_id == tab_id))
-        else {
+        self.open_tab_menu(tab_id, x, y, false);
+    }
+
+    /// Open the list of tabs `tab_id` can merge into. Does nothing when the
+    /// space has no other tab.
+    pub(super) fn open_tab_merge_picker(&mut self, tab_id: String, x: u16, y: u16) {
+        self.open_tab_menu(tab_id, x, y, true);
+    }
+
+    fn open_tab_menu(&mut self, tab_id: String, x: u16, y: u16, picking_merge: bool) {
+        let Some(snapshot) = self.snapshot.as_deref() else {
             return;
         };
+        let Some(tab) = snapshot.tabs.iter().find(|tab| tab.tab_id == tab_id) else {
+            return;
+        };
+        let merge_targets = super::tab_merge::tab_merge_targets(snapshot, &tab_id);
+        if picking_merge && merge_targets.is_empty() {
+            return;
+        }
         self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
             target: ClientContextMenuTarget::Tab {
                 tab_id,
                 workspace_id: tab.workspace_id.clone(),
+                merge_targets,
+                picking_merge,
             },
             x,
             y,
@@ -239,7 +272,19 @@ impl ClientShellState {
             } => self.activate_workspace_context_action(workspace_id, close_group, action, outcome),
             ClientContextMenuTarget::Tab {
                 tab_id,
+                merge_targets,
+                ..
+            } if matches!(
+                action,
+                ClientContextMenuAction::MergeIntoTab | ClientContextMenuAction::MergeTarget(_)
+            ) =>
+            {
+                self.activate_tab_merge_action(tab_id, merge_targets, action, position, outcome)
+            }
+            ClientContextMenuTarget::Tab {
+                tab_id,
                 workspace_id,
+                ..
             } => self.activate_tab_context_action(tab_id, workspace_id, action, outcome),
             ClientContextMenuTarget::Pane {
                 pane_id,
@@ -327,6 +372,27 @@ impl ClientShellState {
                 notice: format!("Copied {id}"),
                 bytes: id.into_bytes(),
             });
+    }
+
+    fn activate_tab_merge_action(
+        &mut self,
+        tab_id: String,
+        merge_targets: Vec<(String, String)>,
+        action: ClientContextMenuAction,
+        position: (u16, u16),
+        outcome: &mut ClientShellInput,
+    ) {
+        match action {
+            ClientContextMenuAction::MergeIntoTab => {
+                self.open_tab_merge_picker(tab_id, position.0, position.1)
+            }
+            ClientContextMenuAction::MergeTarget(index) => {
+                if let Some((target_tab_id, _)) = merge_targets.get(index) {
+                    self.begin_tab_merge(&tab_id, target_tab_id, outcome);
+                }
+            }
+            _ => {}
+        }
     }
 
     fn activate_tab_context_action(

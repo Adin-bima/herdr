@@ -565,6 +565,8 @@ pub(super) enum ClientContextMenuAction {
     CopyRelativePath,
     OpenInFileManager,
     OpenWithDefaultApp,
+    MergeIntoTab,
+    MergeTarget(usize),
 }
 
 #[derive(Debug)]
@@ -580,6 +582,9 @@ pub(super) enum ClientContextMenuTarget {
     Tab {
         tab_id: String,
         workspace_id: String,
+        /// Other tabs of the same space as (tab id, menu label).
+        merge_targets: Vec<(String, String)>,
+        picking_merge: bool,
     },
     Pane {
         pane_id: String,
@@ -662,6 +667,8 @@ impl ClientShellOverlay {
 #[derive(Debug)]
 pub(super) enum PendingEndpointKind {
     Generic,
+    TabMergeLayout(Box<super::tab_merge::TabMerge>),
+    TabMergeMove(Box<super::tab_merge::TabMerge>),
     ProductAnnouncementDismiss {
         version: String,
         id: String,
