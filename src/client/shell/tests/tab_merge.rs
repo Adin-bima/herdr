@@ -378,3 +378,47 @@ fn picking_a_merge_target_starts_the_merge() {
             if params.pane_id.as_deref() == Some("pane_1"))
     ));
 }
+
+fn press_merge_tab(state: &mut ClientShellState) -> ClientShellInput {
+    let mut outcome = ClientShellInput::default();
+    state.record_binding(
+        crate::input::KeybindMatch::Action(crate::input::KeybindAction::MergeTab),
+        &mut outcome,
+    );
+    outcome
+}
+
+#[test]
+fn merge_tab_binding_opens_picker_for_focused_tab() {
+    let mut state = merge_state();
+    let outcome = press_merge_tab(&mut state);
+    assert!(outcome.repaint);
+    assert!(matches!(
+        state.overlay.as_ref(),
+        Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
+            target: ClientContextMenuTarget::Tab { tab_id, picking_merge: true, .. },
+            ..
+        })) if tab_id == "tab_1"
+    ));
+    assert_eq!(menu_labels(&state), ["Tab 2"]);
+}
+
+#[test]
+fn merge_tab_binding_does_nothing_with_one_tab() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    press_merge_tab(&mut state);
+    assert!(state.overlay.is_none());
+}
+
+#[test]
+fn merge_tab_is_listed_in_keybind_help() {
+    let mut config = Config::default();
+    config.keys.merge_tab = crate::config::BindingConfig::one("prefix+m");
+    let keybinds = config.keybinds();
+    let groups = crate::input::keybind_help_groups(&keybinds, &[]);
+    assert!(groups
+        .iter()
+        .flat_map(|(_, entries)| entries.iter())
+        .any(|(key, label)| label == "merge tab" && key.contains('m')));
+}

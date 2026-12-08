@@ -31,6 +31,10 @@ impl ClientShellState {
             crate::input::KeybindMatch::Action(crate::input::KeybindAction::SwitchSession) => {
                 self.toggle_session_menu(outcome);
             }
+            crate::input::KeybindMatch::Action(crate::input::KeybindAction::MergeTab) => {
+                self.open_focused_tab_merge_picker();
+                outcome.repaint = true;
+            }
             crate::input::KeybindMatch::Action(action) => {
                 if self.workspace_preview_action_blocked()
                     && matches!(

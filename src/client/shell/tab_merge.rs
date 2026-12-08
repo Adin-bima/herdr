@@ -230,6 +230,25 @@ impl ClientShellState {
         );
     }
 
+    /// Open the merge picker for the focused tab, below its tab bar entry.
+    pub(super) fn open_focused_tab_merge_picker(&mut self) {
+        let Some(tab_id) = self
+            .snapshot
+            .as_deref()
+            .and_then(|snapshot| snapshot.focused_tab_id.clone())
+        else {
+            return;
+        };
+        let (x, y) = self
+            .hits
+            .tabs
+            .iter()
+            .find(|(_, hit_tab_id)| *hit_tab_id == tab_id)
+            .map(|(rect, _)| (rect.x, rect.y.saturating_add(1)))
+            .unwrap_or((0, 1));
+        self.open_tab_merge_picker(tab_id, x, y);
+    }
+
     /// Continue or stop a merge after one of its requests answered.
     pub(super) fn handle_tab_merge_result(
         &mut self,
