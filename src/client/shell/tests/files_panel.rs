@@ -903,3 +903,100 @@ fn resize_mode_moves_the_files_edge_when_the_panel_has_focus() {
     assert_eq!(saved_files_width(&tree), Some(start + 2));
     assert_eq!(state.files.focus, Some(FilesFocus::Tree));
 }
+
+#[test]
+fn editor_resolution_order_and_args() {
+    use super::super::file_viewer::resolve_editor;
+    let all = |program: &str| Some(PathBuf::from(format!("/bin/{program}")));
+    let only = |known: &'static [&'static str]| {
+        move |program: &str| {
+            known
+                .contains(&program)
+                .then(|| PathBuf::from(format!("/bin/{program}")))
+        }
+    };
+    assert_eq!(
+        resolve_editor(Some("hx"), Some("vim"), all),
+        Some(vec!["/bin/hx".to_owned()])
+    );
+    assert_eq!(
+        resolve_editor(Some("hx"), Some("vim"), only(&["vim", "micro"])),
+        Some(vec!["/bin/vim".to_owned()])
+    );
+    assert_eq!(
+        resolve_editor(Some("  "), None, all),
+        Some(vec!["/bin/micro".to_owned()])
+    );
+    assert_eq!(
+        resolve_editor(None, None, only(&["nano"])),
+        Some(vec!["/bin/nano".to_owned()])
+    );
+    assert_eq!(resolve_editor(None, Some("vim"), only(&[])), None);
+    assert_eq!(
+        resolve_editor(None, Some("code --wait"), all),
+        Some(vec!["/bin/code".to_owned(), "--wait".to_owned()])
+    );
+}
+
+#[test]
+fn editor_argv_keeps_the_path_as_one_argument() {
+    use super::super::file_viewer::editor_argv;
+    let editor = vec!["/bin/code".to_owned(), "--wait".to_owned()];
+    assert_eq!(
+        editor_argv(&editor, Path::new("/repo/my file;rm -rf x.rs")),
+        ["/bin/code", "--wait", "/repo/my file;rm -rf x.rs"]
+    );
+}
+
+#[test]
+fn is_text_file_detects_binary() {
+    use super::super::file_viewer::is_text_file;
+    let tree = TempTree::new();
+    let text = tree.file("a.txt", "hello\n");
+    let binary = tree.0.join("b.bin");
+    std::fs::write(&binary, b"ab\0cd").expect("binary");
+    assert!(is_text_file(&text).expect("text"));
+    assert!(!is_text_file(&binary).expect("binary"));
+}
+
+fn numbered(count: usize) -> String {
+    (1..=count)
+        .map(|line| format!("line {line}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn reload_keeps_scroll_and_picks_up_new_content() {
+    let tree = TempTree::new();
+    let path = tree.file("a.txt", &numbered(50));
+    let mut viewer = super::super::file_viewer::FileViewer::load(&path);
+    viewer.view_rows = 10;
+    viewer.move_cursor(20, false);
+    let scroll = viewer.scroll;
+    assert!(scroll > 0);
+    std::fs::write(&path, format!("new first\n{}", numbered(60))).expect("rewrite");
+    viewer.reload();
+    assert_eq!(viewer.line_count(), 61);
+    assert_eq!(viewer.scroll, scroll);
+    assert_eq!(viewer.cursor, 20);
+    assert!(matches!(&viewer.content, ViewerContent::Lines(lines) if lines[0] == "new first"));
+}
+
+#[test]
+fn reload_clamps_scroll_and_drops_selection() {
+    let tree = TempTree::new();
+    let path = tree.file("a.txt", &numbered(50));
+    let mut viewer = super::super::file_viewer::FileViewer::load(&path);
+    viewer.view_rows = 10;
+    viewer.move_cursor(45, false);
+    viewer.move_cursor(2, true);
+    viewer.status = Some("old".into());
+    std::fs::write(&path, numbered(5)).expect("rewrite");
+    viewer.reload();
+    assert_eq!(viewer.line_count(), 5);
+    assert_eq!(viewer.cursor, 4);
+    assert_eq!(viewer.scroll, 0);
+    assert_eq!(viewer.selection(), None);
+    assert_eq!(viewer.status, None);
+}
