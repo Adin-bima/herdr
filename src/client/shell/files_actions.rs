@@ -7,7 +7,7 @@ use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use super::file_viewer::{is_text_file, FileViewer};
 use super::files_panel::{
     mention_agents, relative_path, resolve_root, root_key, FileRowKind, FilesDrag, FilesFocus,
-    FilesRoot, FILES_MAX_WIDTH, FILES_MIN_WIDTH,
+    FilesRoot, FILES_MAX_WIDTH, FILES_MIN_WIDTH, MIN_PANE_COLUMNS, VIEWER_MIN_WIDTH,
 };
 use super::*;
 
@@ -728,6 +728,31 @@ impl ClientShellState {
         }
     }
 
+    /// Moves the viewer's edge facing the panes to `column`; the edge it
+    /// shares with the files panel stays put.
+    fn set_viewer_width_from_column(&mut self, column: u16, outcome: &mut ClientShellInput) {
+        let Some((cols, rows)) = self.last_composed_size else {
+            return;
+        };
+        let layout = self.layout(cols, rows);
+        let viewer = layout.file_viewer;
+        if viewer.is_empty() {
+            return;
+        }
+        // Mirrored, the viewer starts at the panel's right edge and grows rightward.
+        let width = if self.mirrored {
+            column.saturating_add(1).saturating_sub(viewer.x)
+        } else {
+            viewer.right().saturating_sub(column)
+        };
+        let room = (viewer.width + layout.pane_surface.width).saturating_sub(MIN_PANE_COLUMNS);
+        let width = width.clamp(VIEWER_MIN_WIDTH, room.max(VIEWER_MIN_WIDTH));
+        if self.files.viewer_width != Some(width) {
+            self.files.viewer_width = Some(width);
+            self.files_layout_changed(outcome);
+        }
+    }
+
     fn viewer_line_at(&self, row: u16) -> Option<usize> {
         let viewer = self.files.viewer.as_ref()?;
         let body = self.files.hits.viewer_body;
@@ -756,6 +781,9 @@ impl ClientShellState {
                         FilesDrag::PanelWidth => {
                             self.set_files_width_from_column(mouse.column, outcome)
                         }
+                        FilesDrag::ViewerWidth => {
+                            self.set_viewer_width_from_column(mouse.column, outcome)
+                        }
                         FilesDrag::ViewerLines => {
                             let body = self.files.hits.viewer_body;
                             if let Some(viewer) = self.files.viewer.as_mut() {
@@ -777,7 +805,7 @@ impl ClientShellState {
                 }
                 MouseEventKind::Up(MouseButton::Left) => {
                     self.files.drag = None;
-                    if drag == FilesDrag::PanelWidth {
+                    if matches!(drag, FilesDrag::PanelWidth | FilesDrag::ViewerWidth) {
                         self.persist_chrome_preferences(outcome);
                     }
                     outcome.repaint = true;
@@ -846,6 +874,10 @@ impl ClientShellState {
         outcome.repaint = true;
         if super::contains(self.files.hits.toggle, point) {
             self.toggle_files_panel(outcome);
+            return;
+        }
+        if super::contains(self.files.hits.viewer_border, point) {
+            self.files.drag = Some(FilesDrag::ViewerWidth);
             return;
         }
         if super::contains(self.files.hits.viewer, point) {

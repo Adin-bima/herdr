@@ -58,6 +58,13 @@ pub(super) fn render_files_columns(
                 render_viewer(buffer, area, viewer, &title, focused, palette)
             });
             files.hits.viewer = layout.file_viewer;
+            let viewer = layout.file_viewer;
+            let border_x = if mirrored {
+                viewer.right().saturating_sub(1)
+            } else {
+                viewer.x
+            };
+            files.hits.viewer_border = Rect::new(border_x, viewer.y, 1, viewer.height);
             files.hits.viewer_close = rendered.close;
             files.hits.viewer_body = rendered.body;
         }

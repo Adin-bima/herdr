@@ -59,6 +59,7 @@ fn viewer_layout(state: &ClientShellState, cols: u16, rows: u16) -> ClientShellL
         ),
         Some(state.files.width),
         true,
+        None,
     );
     super::super::mirror::mirror_layout(layout, cols)
 }
@@ -173,13 +174,26 @@ fn mouse(kind: MouseEventKind, column: u16, row: u16) -> RawInputEvent {
 
 /// Mirrored shell with the files panel open on `folder` and `main.rs` in the viewer.
 fn mirrored_viewer_state(folder: &TempFolder) -> ClientShellState {
+    viewer_state(
+        folder,
+        true,
+        ClientShellConfig::from_config(&Config::default()),
+    )
+}
+
+/// Shell with the files panel open on `folder` and `main.rs` in the viewer.
+fn viewer_state(
+    folder: &TempFolder,
+    mirrored: bool,
+    config: ClientShellConfig,
+) -> ClientShellState {
     let mut projected = snapshot();
     let cwd = folder.0.display().to_string();
     projected.workspaces[0].new_workspace_cwd = cwd.clone();
     projected.panes[0].cwd = Some(cwd.clone());
     projected.panes[0].foreground_cwd = Some(cwd);
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
-    state.mirrored = true;
+    let mut state = ClientShellState::new(config);
+    state.mirrored = mirrored;
     state.set_snapshot(Box::new(projected));
     state.set_pane_surface(surface());
     let mut outcome = ClientShellInput::default();
@@ -403,9 +417,21 @@ fn mirrored_sidebar_divider_drag_resizes_with_files_and_viewer_open() {
     let divider = state.hits.sidebar_divider;
     assert_eq!(divider.x, state.layout(160, 40).sidebar.x);
     state.handle_raw_events(vec![
-        mouse(MouseEventKind::Down(MouseButton::Left), divider.x, divider.y + 2),
-        mouse(MouseEventKind::Drag(MouseButton::Left), 160 - 32, divider.y + 2),
-        mouse(MouseEventKind::Up(MouseButton::Left), 160 - 32, divider.y + 2),
+        mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            divider.x,
+            divider.y + 2,
+        ),
+        mouse(
+            MouseEventKind::Drag(MouseButton::Left),
+            160 - 32,
+            divider.y + 2,
+        ),
+        mouse(
+            MouseEventKind::Up(MouseButton::Left),
+            160 - 32,
+            divider.y + 2,
+        ),
     ]);
     assert_eq!(state.sidebar_width, 32);
 }
@@ -419,9 +445,110 @@ fn mirrored_files_border_drag_resizes_with_viewer_open() {
     let border = state.files.hits.border;
     assert_eq!(border.x, start - 1);
     state.handle_raw_events(vec![
-        mouse(MouseEventKind::Down(MouseButton::Left), border.x, border.y + 3),
-        mouse(MouseEventKind::Drag(MouseButton::Left), border.x + 8, border.y + 3),
-        mouse(MouseEventKind::Up(MouseButton::Left), border.x + 8, border.y + 3),
+        mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            border.x,
+            border.y + 3,
+        ),
+        mouse(
+            MouseEventKind::Drag(MouseButton::Left),
+            border.x + 8,
+            border.y + 3,
+        ),
+        mouse(
+            MouseEventKind::Up(MouseButton::Left),
+            border.x + 8,
+            border.y + 3,
+        ),
     ]);
     assert_eq!(state.files.width, start + 8);
+}
+
+/// Drags the viewer's pane-facing edge by `delta` columns (negative is leftward).
+fn drag_viewer_edge(state: &mut ClientShellState, delta: i16) {
+    state.compose(160, 40).expect("frame");
+    let edge = state.files.hits.viewer_border;
+    assert_eq!(edge.width, 1);
+    let to = edge.x.saturating_add_signed(delta);
+    state.handle_raw_events(vec![
+        mouse(MouseEventKind::Down(MouseButton::Left), edge.x, edge.y + 3),
+        mouse(MouseEventKind::Drag(MouseButton::Left), to, edge.y + 3),
+        mouse(MouseEventKind::Up(MouseButton::Left), to, edge.y + 3),
+    ]);
+    state.set_pane_surface(surface());
+}
+
+#[test]
+fn viewer_edge_drag_resizes_the_viewer() {
+    let folder = TempFolder::new("viewer-drag-plain");
+    let mut state = viewer_state(
+        &folder,
+        false,
+        ClientShellConfig::from_config(&Config::default()),
+    );
+    state.compose(160, 40).expect("frame");
+    let before = state.layout(160, 40);
+    // Unmirrored, the viewer's separator is its left edge, facing the panes.
+    assert_eq!(state.files.hits.viewer_border.x, before.file_viewer.x);
+    drag_viewer_edge(&mut state, -10);
+    let after = state.layout(160, 40);
+    assert_eq!(after.file_viewer.width, before.file_viewer.width + 10);
+    assert_eq!(after.file_viewer.right(), before.file_viewer.right());
+    assert_eq!(after.pane_surface.width, before.pane_surface.width - 10);
+    assert_eq!(after.files_panel, before.files_panel);
+    assert!(state.files.drag.is_none());
+}
+
+#[test]
+fn mirrored_viewer_edge_drag_resizes_the_viewer() {
+    let folder = TempFolder::new("viewer-drag-mirrored");
+    let mut state = mirrored_viewer_state(&folder);
+    state.compose(160, 40).expect("frame");
+    let before = state.layout(160, 40);
+    // Mirrored, the separator moves to the viewer's right edge.
+    assert_eq!(
+        state.files.hits.viewer_border.x,
+        before.file_viewer.right() - 1
+    );
+    drag_viewer_edge(&mut state, 10);
+    let after = state.layout(160, 40);
+    assert_eq!(after.file_viewer.width, before.file_viewer.width + 10);
+    assert_eq!(after.file_viewer.x, before.file_viewer.x);
+    assert_eq!(after.pane_surface.width, before.pane_surface.width - 10);
+    assert_eq!(after.files_panel, before.files_panel);
+}
+
+#[test]
+fn viewer_edge_drag_keeps_both_minimums_and_persists() {
+    let path = prefs_path("viewer-width");
+    let folder = TempFolder::new("viewer-drag-limits");
+    let config =
+        ClientShellConfig::from_config(&Config::default()).with_preferences_path(path.clone());
+    let mut state = viewer_state(&folder, true, config);
+    drag_viewer_edge(&mut state, 200);
+    let wide = state.layout(160, 40);
+    assert_eq!(
+        wide.pane_surface.width,
+        super::super::files_panel::MIN_PANE_COLUMNS
+    );
+    drag_viewer_edge(&mut state, -200);
+    let narrow = state.layout(160, 40);
+    assert_eq!(
+        narrow.file_viewer.width,
+        super::super::files_panel::VIEWER_MIN_WIDTH
+    );
+    let saved = super::super::preferences::load(&path).expect("saved");
+    assert_eq!(
+        saved.files_viewer_width,
+        Some(super::super::files_panel::VIEWER_MIN_WIDTH)
+    );
+
+    let restored = ClientShellState::new(
+        ClientShellConfig::from_config(&Config::default()).with_preferences_path(path.clone()),
+    );
+    assert_eq!(
+        restored.files.viewer_width,
+        Some(super::super::files_panel::VIEWER_MIN_WIDTH)
+    );
+    std::fs::remove_file(path).expect("remove preferences");
 }

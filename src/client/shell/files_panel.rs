@@ -523,6 +523,7 @@ pub(super) enum FilesFocus {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum FilesDrag {
     PanelWidth,
+    ViewerWidth,
     ViewerLines,
 }
 
@@ -537,6 +538,8 @@ pub(super) struct FilesHits {
     /// Visible body rows and the tree row or search result each shows.
     pub(super) rows: Vec<(Rect, usize)>,
     pub(super) viewer: Rect,
+    /// The viewer's separator, on the edge facing the panes.
+    pub(super) viewer_border: Rect,
     pub(super) viewer_close: Rect,
     pub(super) viewer_body: Rect,
 }
@@ -555,6 +558,8 @@ pub(super) struct FilesPanel {
     pub(super) open_manual: bool,
     pub(super) width: u16,
     pub(super) width_manual: bool,
+    /// Viewer width set by dragging its edge; `None` splits the free columns evenly.
+    pub(super) viewer_width: Option<u16>,
     pub(super) focus: Option<FilesFocus>,
     pub(super) root_key: Option<FilesRootKey>,
     pub(super) root: Option<FilesRoot>,
@@ -575,7 +580,7 @@ pub(super) struct FilesPanel {
 }
 
 impl FilesPanel {
-    pub(super) fn new(open: Option<bool>, width: Option<u16>) -> Self {
+    pub(super) fn new(open: Option<bool>, width: Option<u16>, viewer_width: Option<u16>) -> Self {
         Self {
             open: open.unwrap_or(false),
             open_manual: open.is_some(),
@@ -583,6 +588,7 @@ impl FilesPanel {
                 .unwrap_or(FILES_DEFAULT_WIDTH)
                 .clamp(FILES_MIN_WIDTH, FILES_MAX_WIDTH),
             width_manual: width.is_some(),
+            viewer_width: viewer_width.map(|width| width.max(VIEWER_MIN_WIDTH)),
             focus: None,
             root_key: None,
             root: None,
@@ -747,11 +753,14 @@ pub(super) fn mention_agents(
 }
 
 /// Carves the files panel and viewer out of the right side of the pane
-/// surface and reserves the toggle at the tab bar's right edge.
+/// surface and reserves the toggle at the tab bar's right edge. The viewer
+/// takes `viewer_width` columns, or half the free columns when unset, and
+/// always leaves the panes `MIN_PANE_COLUMNS`.
 pub(super) fn carve_files_columns(
     mut layout: ClientShellLayout,
     panel_width: Option<u16>,
     viewer_open: bool,
+    viewer_width: Option<u16>,
 ) -> ClientShellLayout {
     if !layout.mobile_header.is_empty() {
         return layout;
@@ -777,9 +786,10 @@ pub(super) fn carve_files_columns(
     }
     let remaining = pane.width - panel;
     let viewer = if viewer_open {
-        let wanted = (remaining / 2).max(VIEWER_MIN_WIDTH);
-        if remaining >= wanted.saturating_add(MIN_PANE_COLUMNS) {
-            wanted
+        let wanted = viewer_width.unwrap_or(remaining / 2).max(VIEWER_MIN_WIDTH);
+        let room = remaining.saturating_sub(MIN_PANE_COLUMNS);
+        if room >= VIEWER_MIN_WIDTH {
+            wanted.min(room)
         } else {
             0
         }
