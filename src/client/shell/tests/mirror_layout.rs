@@ -394,3 +394,34 @@ fn mirrored_keyboard_resize_moves_the_right_edge() {
     state.handle_input_bytes(b"h");
     assert_eq!(state.files.width, start - 2);
 }
+
+#[test]
+fn mirrored_sidebar_divider_drag_resizes_with_files_and_viewer_open() {
+    let folder = TempFolder::new("mirror-sidebar-drag-viewer");
+    let mut state = mirrored_viewer_state(&folder);
+    state.compose(160, 40).expect("frame");
+    let divider = state.hits.sidebar_divider;
+    assert_eq!(divider.x, state.layout(160, 40).sidebar.x);
+    state.handle_raw_events(vec![
+        mouse(MouseEventKind::Down(MouseButton::Left), divider.x, divider.y + 2),
+        mouse(MouseEventKind::Drag(MouseButton::Left), 160 - 32, divider.y + 2),
+        mouse(MouseEventKind::Up(MouseButton::Left), 160 - 32, divider.y + 2),
+    ]);
+    assert_eq!(state.sidebar_width, 32);
+}
+
+#[test]
+fn mirrored_files_border_drag_resizes_with_viewer_open() {
+    let folder = TempFolder::new("mirror-files-drag-viewer");
+    let mut state = mirrored_viewer_state(&folder);
+    state.compose(160, 40).expect("frame");
+    let start = state.files.width;
+    let border = state.files.hits.border;
+    assert_eq!(border.x, start - 1);
+    state.handle_raw_events(vec![
+        mouse(MouseEventKind::Down(MouseButton::Left), border.x, border.y + 3),
+        mouse(MouseEventKind::Drag(MouseButton::Left), border.x + 8, border.y + 3),
+        mouse(MouseEventKind::Up(MouseButton::Left), border.x + 8, border.y + 3),
+    ]);
+    assert_eq!(state.files.width, start + 8);
+}
