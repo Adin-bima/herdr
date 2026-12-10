@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## [0.9.5-fork.2] - 2026-12-10
+
+Built on herdr 0.9.5; the binary still reports `0.9.5`. Binaries for Linux x86_64, macOS arm64 and Windows x86_64 (zip with ConPTY).
+
 ### Added
 - Files panel: drag the file viewer's border on the side facing the panes to resize the viewer, in the default and the mirrored layout. The width is remembered; until it is dragged, the viewer keeps taking half of the free columns.
 
