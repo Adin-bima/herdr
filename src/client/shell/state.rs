@@ -1170,6 +1170,7 @@ impl ClientShellState {
             files: super::files_panel::FilesPanel::new(
                 preferences.files_open,
                 preferences.files_width,
+                preferences.files_viewer_width,
             ),
             snapshot_epoch: 0,
             last_sidebar_divider_click: None,
@@ -1374,6 +1375,7 @@ impl ClientShellState {
             ),
             self.files.open.then_some(self.files.width),
             self.files.viewer.is_some(),
+            self.files.viewer_width,
         );
         if self.mirrored {
             super::mirror::mirror_layout(layout, cols)

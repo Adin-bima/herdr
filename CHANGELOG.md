@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Added
+- Files panel: drag the file viewer's border on the side facing the panes to resize the viewer, in the default and the mirrored layout. The width is remembered; until it is dragged, the viewer keeps taking half of the free columns.
+
 ## [0.9.5-fork.1] - 2026-12-09
 
 First release of the Adin-bima/herdr fork, built on herdr 0.9.5. The binary still reports `0.9.5`; self-update is disabled in fork builds.
